@@ -152,10 +152,10 @@ export class FloatingToolbar {
             : t.pen.color;
 
     const palette = t.activeTool === 'highlighter'
-      ? store.highlighterFavorites.slice(0, 4)
+      ? store.highlighterFavorites.slice(0, 3)
       : t.activeTool === 'laser'
-        ? LASER_COLORS.slice(0, 4)
-        : ['#111827', '#3B6EF5', '#DC2626', '#16A34A'];
+        ? LASER_COLORS.slice(0, 3)
+        : ['#111827', '#3B6EF5', '#DC2626'];
 
     const setActiveColor = (c) => {
       if (t.activeTool === 'highlighter') t.highlighter.color = c;
@@ -185,12 +185,15 @@ export class FloatingToolbar {
       })
     ]);
 
-    const quickColors = el('div', { class: 'quick-colors' }, palette.map((c) => el('button', {
-      class: `q-color ${activeColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}`,
-      style: { background: c },
-      title: `Color ${c}`,
-      onclick: () => setActiveColor(c)
-    })));
+    const quickColors = el('div', { class: 'quick-colors' }, [
+      ...palette.map((c) => el('button', {
+        class: `q-color ${activeColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}`,
+        style: { background: c },
+        title: `Color ${c}`,
+        onclick: () => setActiveColor(c)
+      })),
+      wheelBtn
+    ]);
 
     const stickerBtn = el('button', {
       class: 'tool-btn',
@@ -215,7 +218,6 @@ export class FloatingToolbar {
       toolBtn('shape', 'shapes', 'Shapes (tap again to pick shape)'),
       sep(),
       quickColors,
-      wheelBtn,
       sep(),
       toolBtn('text', 'text', 'Add / edit text box'),
       el('button', { class: 'tool-btn', title: 'Insert image', onclick: () => this.onInsertImage?.() }, icon('image', 20)),

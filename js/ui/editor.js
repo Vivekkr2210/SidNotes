@@ -922,7 +922,14 @@ export class EditorView {
           ctrl.mediaLayer.render();
           this.markDirty(page);
         }
-      }, [icon('trash', 16), 'Clear Page Content'])
+      }, [icon('trash', 16), 'Clear Page Content']),
+      this.pages.length > 1 ? el('button', {
+        class: 'menu-item danger',
+        onclick: async () => {
+          closePopover();
+          await this.removePage(this.activeIndex);
+        }
+      }, [icon('trash', 16), `Delete Page ${this.activeIndex + 1}`]) : null
     ];
     openPopover(anchor, el('div', { class: 'menu-list' }, items), { align: 'right' });
   }

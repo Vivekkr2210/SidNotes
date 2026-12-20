@@ -57,25 +57,6 @@ export class PageCanvasController {
   }
 
   buildDom() {
-    this.headerLabel = el('span', { text: `Page ${this.pageIndex + 1} of ${this.totalPages}` });
-    this.headerEl = el('div', { class: 'page-slot-header' }, [
-      this.headerLabel,
-      el('div', { style: { display: 'flex', gap: '4px' } }, [
-        el('button', {
-          class: 'icon-btn sm',
-          style: { width: '26px', height: '26px' },
-          title: 'Duplicate page',
-          onclick: () => this.onDuplicatePage(this.pageIndex)
-        }, icon('copy', 13)),
-        this.totalPages > 1 ? el('button', {
-          class: 'icon-btn sm danger',
-          style: { width: '26px', height: '26px' },
-          title: 'Delete page',
-          onclick: () => this.onDeletePage(this.pageIndex)
-        }, icon('trash', 13)) : null
-      ])
-    ]);
-
     this.bgCanvas = el('canvas');
     this.inkCanvas = el('canvas');
     this.mediaLayerEl = el('div', { class: 'media-layer' });
@@ -100,7 +81,6 @@ export class PageCanvasController {
 
     this.boxEl = el('div', { class: 'page-slot-box' }, this.sheetEl);
     this.slotEl = el('div', { class: 'page-slot', 'data-page-id': this.page.id }, [
-      this.headerEl,
       this.boxEl
     ]);
 
@@ -124,7 +104,6 @@ export class PageCanvasController {
   updateMeta(pageIndex, totalPages) {
     this.pageIndex = pageIndex;
     this.totalPages = totalPages;
-    this.headerLabel.textContent = `Page ${pageIndex + 1} of ${totalPages}`;
   }
 
   applyZoom(zoom) {
