@@ -581,11 +581,15 @@ export class EditorView {
     this.pageListEl.innerHTML = '';
     this.pages.forEach((p, idx) => {
       const thumbSrc = this.pageThumbs.get(p.id) || '';
+      const ratio = `${p.width || 900} / ${p.height || 1200}`;
       const item = el('div', {
         class: `page-thumb-item ${idx === this.activeIndex ? 'active' : ''}`,
         onclick: () => this.scrollToPage(idx)
       }, [
-        el('div', { class: 'page-thumb-frame' }, [
+        el('div', {
+          class: 'page-thumb-frame',
+          style: { aspectRatio: ratio }
+        }, [
           el('img', { 'data-thumb-id': p.id, src: thumbSrc, alt: `Page ${idx + 1}` })
         ]),
         el('div', { class: 'page-thumb-actions' }, [
@@ -870,6 +874,8 @@ export class EditorView {
               }
               await ctrl.renderAll();
               this.fitToWidth();
+              this.renderPageDrawer();
+              await this.refreshThumbForPage(this.activeIndex);
               this.markDirty(page);
             }
           });
@@ -887,6 +893,8 @@ export class EditorView {
           page.height = tmp;
           await ctrl.renderAll();
           this.fitToWidth();
+          this.renderPageDrawer();
+          await this.refreshThumbForPage(this.activeIndex);
           this.markDirty(page);
           showToast(`Switched page to ${page.orientation}`, 'info', 1300);
         }
