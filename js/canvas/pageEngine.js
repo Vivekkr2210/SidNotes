@@ -214,54 +214,99 @@ export class PageCanvasController {
     }
   }
 
-  // ---- Laser Pointer Animation (Fading Glowing Trail & Laser Dot) ----
+  // ---- Laser Pointer Animation (Silky-smooth continuous neon beam that ALWAYS fades away) ----
+  drawSmoothLaserPath(ctx, pts) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (pts.length === 2) {
+      ctx.lineTo(pts[1].x, pts[1].y);
+    } else {
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+        const my = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
+    }
+    ctx.stroke();
+  }
+
   ensureLaserLoop() {
     if (this.laserRaf) return;
+    const lifetime = 950; // ms — tail smoothly chases pen & vanishes cleanly!
     const tick = () => {
       const now = Date.now();
-      const lifetime = 1400;
-      this.laserTrails = this.laserTrails
-        .map((tr) => ({
-          ...tr,
-          pts: tr.active ? tr.pts : tr.pts.filter((p) => now - p.t < lifetime)
-        }))
-        .filter((tr) => tr.pts.length > 0);
+
+      // Always expire aged points in-place (even while actively drawing!) so laser NEVER persists forever
+      for (const tr of this.laserTrails) {
+        tr.pts = tr.pts.filter((p) => now - p.t < lifetime);
+      }
+      this.laserTrails = this.laserTrails.filter((tr) => tr.pts.length > 0);
 
       const ctx = sizeCanvasDpr(this.laserCanvas, this.page.width, this.page.height, this.renderDpr);
       ctx.clearRect(0, 0, this.page.width, this.page.height);
 
       for (const tr of this.laserTrails) {
-        if (tr.pts.length < 2) continue;
-        for (let i = 1; i < tr.pts.length; i++) {
-          const a = tr.pts[i - 1];
-          const b = tr.pts[i];
-          const age = now - b.t;
-          const alpha = tr.active ? clamp(1 - age / (lifetime * 1.4), 0.15, 1) : clamp(1 - age / lifetime, 0, 1);
-          if (alpha <= 0.02) continue;
+        if (tr.pts.length === 1) {
+          const p = tr.pts[0];
+          const a = clamp(1 - (now - p.t) / lifetime, 0, 1);
+          if (a <= 0.01) continue;
           ctx.save();
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          // Outer neon glow
-          ctx.globalAlpha = alpha * 0.55;
-          ctx.strokeStyle = tr.color;
-          ctx.lineWidth = tr.size * 2.2;
+          ctx.globalAlpha = a * 0.7;
           ctx.shadowColor = tr.color;
-          ctx.shadowBlur = tr.size * 2.4;
+          ctx.shadowBlur = tr.size * 2.5;
+          ctx.fillStyle = tr.color;
           ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-          // Crisp white-hot core
-          ctx.globalAlpha = alpha * 0.95;
-          ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = Math.max(1.5, tr.size * 0.55);
-          ctx.shadowBlur = 0;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
+          ctx.arc(p.x, p.y, tr.size, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
+          continue;
         }
+
+        // Split trail into 3 smooth opacity buckets so the tail tapers out smoothly
+        // WITHOUT drawing separate beaded round caps per point!
+        const newestAge = now - tr.pts[tr.pts.length - 1].t;
+        const baseAlpha = clamp(1 - newestAge / lifetime, 0, 1);
+        if (baseAlpha <= 0.01) continue;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Pass 1: Continuous smooth outer neon glow
+        ctx.globalAlpha = baseAlpha * 0.62;
+        ctx.strokeStyle = tr.color;
+        ctx.lineWidth = tr.size * 2.1;
+        ctx.shadowColor = tr.color;
+        ctx.shadowBlur = tr.size * 2.8;
+        this.drawSmoothLaserPath(ctx, tr.pts);
+
+        // Pass 2: Continuous smooth bright white-hot core
+        ctx.globalAlpha = baseAlpha * 0.96;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(1.8, tr.size * 0.58);
+        ctx.shadowBlur = 0;
+        this.drawSmoothLaserPath(ctx, tr.pts);
+
+        // Glowing leading tip dot right at the head while moving
+        const head = tr.pts[tr.pts.length - 1];
+        if (now - head.t < 240) {
+          ctx.shadowColor = tr.color;
+          ctx.shadowBlur = tr.size * 3.2;
+          ctx.fillStyle = tr.color;
+          ctx.globalAlpha = baseAlpha;
+          ctx.beginPath();
+          ctx.arc(head.x, head.y, tr.size * 0.95, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(head.x, head.y, Math.max(2, tr.size * 0.45), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
 
       if (this.laserDot) {
@@ -270,7 +315,7 @@ export class PageCanvasController {
         ctx.shadowColor = color;
         ctx.shadowBlur = size * 3;
         ctx.fillStyle = color;
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = 0.88;
         ctx.beginPath();
         ctx.arc(x, y, size * 1.35, 0, Math.PI * 2);
         ctx.fill();
@@ -286,6 +331,8 @@ export class PageCanvasController {
       if (this.laserTrails.length > 0 || this.laserDot) {
         this.laserRaf = requestAnimationFrame(tick);
       } else {
+        // Guarantee completely blank canvas before stopping RAF
+        ctx.clearRect(0, 0, this.page.width, this.page.height);
         this.laserRaf = null;
       }
     };
@@ -440,12 +487,13 @@ export class PageCanvasController {
 
     if (activeTool === 'laser') {
       e.preventDefault();
+      this.sheetEl.setPointerCapture?.(e.pointerId);
       const cfg = store.tool.laser;
       if (cfg.mode === 'dot') {
         this.laserDot = { x: pt.x, y: pt.y, color: cfg.color, size: cfg.size };
         this.laserActive = { mode: 'dot', pointerId: e.pointerId };
       } else {
-        const trail = { pts: [{ x: pt.x, y: pt.y, t: Date.now() }], color: cfg.color, size: cfg.size, active: true };
+        const trail = { pts: [{ x: pt.x, y: pt.y, t: Date.now() }], color: cfg.color, size: cfg.size };
         this.laserTrails.push(trail);
         this.laserActive = { mode: 'trail', pointerId: e.pointerId, trail };
       }
@@ -556,13 +604,26 @@ export class PageCanvasController {
   }
 
   handlePointerMove(e) {
-    // Active laser pointer tracking
+    // Active laser pointer tracking (coalesced for ultra-smooth continuous curves!)
     if (this.laserActive && e.pointerId === this.laserActive.pointerId) {
-      const pt = this.clientToPage(e.clientX, e.clientY);
       if (this.laserActive.mode === 'dot') {
+        const pt = this.clientToPage(e.clientX, e.clientY);
         this.laserDot = { x: pt.x, y: pt.y, color: store.tool.laser.color, size: store.tool.laser.size };
       } else if (this.laserActive.trail) {
-        this.laserActive.trail.pts.push({ x: pt.x, y: pt.y, t: Date.now() });
+        const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+        const pts = this.laserActive.trail.pts;
+        const now = Date.now();
+        for (const ce of coalesced) {
+          const pt = this.clientToPage(ce.clientX, ce.clientY);
+          const last = pts[pts.length - 1];
+          if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
+            pts.push({ x: pt.x, y: pt.y, t: now });
+          }
+        }
+        // Re-ensure trail stays in array even if it had completely expired during a long pause
+        if (!this.laserTrails.includes(this.laserActive.trail)) {
+          this.laserTrails.push(this.laserActive.trail);
+        }
       }
       this.ensureLaserLoop();
       return;
@@ -648,12 +709,6 @@ export class PageCanvasController {
 
   handlePointerUp(e) {
     if (this.laserActive && e.pointerId === this.laserActive.pointerId) {
-      if (this.laserActive.trail) {
-        this.laserActive.trail.active = false;
-        const now = Date.now();
-        // Refresh fade start slightly so short taps glow visibly
-        this.laserActive.trail.pts.forEach((p) => { p.t = Math.max(p.t, now - 400); });
-      }
       this.laserDot = null;
       this.laserActive = null;
       this.ensureLaserLoop();
