@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sidnotes-v9';
+const CACHE_VERSION = 'sidnotes-v10';
 const APP_SHELL = [
   './',
   './index.html',

@@ -17,7 +17,6 @@ import { FloatingToolbar } from './toolbar.js';
 import { AudioDrawer } from './audio.js';
 import { createColorWheel } from './colorWheel.js';
 import { rasterizePdfToPages } from '../pdf/pdfManager.js';
-import { exportNoteAsPdf, exportPageAsPng, exportSingleNoteBackup } from '../export/exporter.js';
 import { openHandwritingToTextModal } from '../ocr/handwriting.js';
 import { openCoverDesignerModal } from './covers.js';
 import { syncManager } from '../sync/syncManager.js';
@@ -26,6 +25,7 @@ import {
   openPopover,
   closePopover,
   openTemplateModal,
+  openExportModal,
   confirmDialog
 } from './modals.js';
 
@@ -241,6 +241,15 @@ export class EditorView {
       onclick: () => this.audioDrawer?.toggle()
     }, icon('mic', 18));
 
+    const exportBtn = el('button', {
+      class: 'icon-btn sm',
+      title: 'Export note (PDF / PNG / JPEG / Backup)',
+      onclick: async () => {
+        await this.persistDirtyPages();
+        openExportModal({ note: this.note, pages: this.pages, currentIndex: this.activeIndex });
+      }
+    }, icon('download', 18));
+
     const moreBtn = el('button', {
       class: 'icon-btn sm',
       title: 'More options & export',
@@ -265,6 +274,7 @@ export class EditorView {
         this.palmBtn,
         this.zoomGroup,
         this.audioToggleBtn,
+        exportBtn,
         moreBtn
       ])
     ]);
@@ -933,25 +943,9 @@ export class EditorView {
         onclick: async () => {
           closePopover();
           await this.persistDirtyPages();
-          await exportPageAsPng(page, this.note.title, this.activeIndex + 1);
+          openExportModal({ note: this.note, pages: this.pages, currentIndex: this.activeIndex });
         }
-      }, [icon('image', 16), 'Export Current Page PNG']),
-      el('button', {
-        class: 'menu-item',
-        onclick: async () => {
-          closePopover();
-          await this.persistDirtyPages();
-          await exportNoteAsPdf(this.note, this.pages);
-        }
-      }, [icon('download', 16), 'Export Notebook as PDF']),
-      el('button', {
-        class: 'menu-item',
-        onclick: async () => {
-          closePopover();
-          await this.persistDirtyPages();
-          await exportSingleNoteBackup(this.note.id);
-        }
-      }, [icon('copy', 16), 'Backup Note (.json)']),
+      }, [icon('download', 16), 'Export...']),
       el('div', { class: 'menu-sep' }),
       el('button', {
         class: 'menu-item danger',

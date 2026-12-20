@@ -25,7 +25,8 @@ import {
   openNewNoteModal,
   openPopover,
   closePopover,
-  openSettingsModal
+  openSettingsModal,
+  openExportModal
 } from './modals.js';
 import { renderCoverElement, openCoverDesignerModal } from './covers.js';
 import { syncManager, openSyncAndAppsModal } from '../sync/syncManager.js';
@@ -678,11 +679,12 @@ export class LibraryView {
         }, [icon('folder', 16), 'Move to Folder']),
         el('button', {
           class: 'menu-item',
-          onclick: () => {
+          onclick: async () => {
             closePopover();
-            exportSingleNoteBackup(n.id);
+            const pages = await getPagesForNote(n.id, n.pageOrder);
+            openExportModal({ note: n, pages, currentIndex: 0 });
           }
-        }, [icon('download', 16), 'Export Backup']),
+        }, [icon('download', 16), 'Export Note...']),
         el('div', { class: 'menu-sep' }),
         el('button', {
           class: 'menu-item danger',

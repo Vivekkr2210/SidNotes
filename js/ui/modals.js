@@ -4,7 +4,7 @@ import { icon } from '../icons.js';
 import { store, FOLDER_COLORS } from '../state.js';
 import { TEMPLATES, PAPER_COLORS, DEFAULT_TEMPLATE_OPTIONS, createTemplateThumbCanvas } from '../canvas/templates.js';
 import { getStorageEstimate } from '../db.js';
-import { exportFullBackup } from '../export/exporter.js';
+import { exportFullBackup, parsePageRange, exportPagesWithOptions } from '../export/exporter.js';
 
 let activePopoverCleanup = null;
 
@@ -634,6 +634,229 @@ export function openSettingsModal({ onBackupImported }) {
     footer: [
       el('button', { class: 'btn btn-primary', text: 'Done', onclick: () => modal.close() })
     ]
+  });
+}
+
+export function openExportModal({ note, pages, currentIndex = 0 }) {
+  const total = Math.max(1, pages.length);
+  let format = 'pdf';         // pdf | png | jpg | json
+  let rangeMode = 'all';      // all | current | custom
+  let customRange = total > 1 ? `1-${total}` : '1';
+  let scale = 2;              // 1.5 | 2 | 3
+  let jpegQuality = 0.9;      // 0.72 | 0.9 | 0.96
+  let includeBg = true;
+
+  const nameInput = el('input', {
+    class: 'input',
+    type: 'text',
+    value: note?.title || 'SidNote',
+    placeholder: 'File name'
+  });
+
+  const formatGrid = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' } });
+  const rangeSection = el('div', { class: 'field' });
+  const qualitySection = el('div', { class: 'field' });
+  const bgRow = el('div', { class: 'setting-row', style: { padding: '6px 0 0', borderBottom: 'none' } });
+  const rangeError = el('div', { style: { fontSize: '12px', color: 'var(--danger)', display: 'none' } });
+  const summaryEl = el('div', {
+    style: {
+      padding: '10px 12px',
+      borderRadius: '10px',
+      background: 'var(--bg-surface-2)',
+      border: '1px solid var(--border)',
+      fontSize: '12.5px',
+      color: 'var(--text-2)',
+      fontWeight: '500'
+    }
+  });
+  const exportBtn = el('button', { class: 'btn btn-primary' }, [icon('download', 16), 'Export']);
+
+  const customInput = el('input', {
+    class: 'input',
+    type: 'text',
+    value: customRange,
+    placeholder: `e.g. 1-${Math.min(3, total)}, ${total}`,
+    oninput: (e) => { customRange = e.target.value; updateSummary(); }
+  });
+
+  const bgSwitch = el('button', {
+    class: `switch ${includeBg ? 'on' : ''}`,
+    onclick: () => {
+      includeBg = !includeBg;
+      bgSwitch.classList.toggle('on', includeBg);
+      updateSummary();
+    }
+  });
+
+  const resolveIndices = () => {
+    if (format === 'json') return { indices: pages.map((_, i) => i), error: null };
+    if (rangeMode === 'current') return { indices: [Math.min(currentIndex, total - 1)], error: null };
+    if (rangeMode === 'all') return { indices: pages.map((_, i) => i), error: null };
+    return parsePageRange(customRange, total);
+  };
+
+  const updateSummary = () => {
+    const isJson = format === 'json';
+    rangeSection.classList.toggle('hidden', isJson);
+    qualitySection.classList.toggle('hidden', isJson);
+    bgRow.classList.toggle('hidden', isJson);
+    customInput.classList.toggle('hidden', rangeMode !== 'custom');
+
+    const { indices, error } = resolveIndices();
+    if (error) {
+      rangeError.textContent = error;
+      rangeError.style.display = 'block';
+      exportBtn.disabled = true;
+      summaryEl.textContent = 'Fix the page range above to continue.';
+      return;
+    }
+    rangeError.style.display = 'none';
+    exportBtn.disabled = false;
+
+    const base = (nameInput.value.trim() || note?.title || 'SidNote').replace(/[\\/:*?"<>|]+/g, '_');
+    if (isJson) {
+      summaryEl.textContent = `Saves ${base}.sidnotes.json (full editable note with strokes, covers, PDFs & audio).`;
+      exportBtn.lastChild.textContent = 'Export Backup';
+    } else {
+      const qLabel = scale === 1.5 ? 'Standard' : scale === 3 ? 'Ultra Print' : 'High';
+      const extLabel = format.toUpperCase();
+      const bgLabel = includeBg ? 'With template/background' : (format === 'png' ? 'Transparent ink only' : 'Plain white background');
+      const countLabel = `${indices.length} page${indices.length === 1 ? '' : 's'}`;
+      summaryEl.textContent = `Ready: ${base}.${format === 'jpg' ? 'jpg' : format} · ${countLabel} · ${qLabel} (${scale}×) · ${bgLabel}`;
+      exportBtn.lastChild.textContent = `Export ${extLabel}`;
+    }
+  };
+
+  const renderFormats = () => {
+    formatGrid.innerHTML = '';
+    const defs = [
+      { id: 'pdf', title: 'PDF Document', desc: 'Multi-page, printable', ic: 'pdf' },
+      { id: 'png', title: 'PNG Image', desc: 'Sharp, supports transparency', ic: 'image' },
+      { id: 'jpg', title: 'JPEG Image', desc: 'Compact size for sharing', ic: 'image' },
+      { id: 'json', title: 'SidNotes Backup', desc: 'Editable + audio/media', ic: 'copy' }
+    ];
+    for (const d of defs) {
+      const active = format === d.id;
+      formatGrid.appendChild(el('button', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          padding: '10px 12px',
+          borderRadius: '10px',
+          border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+          background: active ? 'var(--accent-soft)' : 'var(--bg-surface-2)',
+          color: active ? 'var(--accent)' : 'var(--text-1)',
+          textAlign: 'left'
+        },
+        onclick: () => { format = d.id; renderFormats(); updateSummary(); }
+      }, [
+        icon(d.ic, 19),
+        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '1px' } }, [
+          el('span', { style: { fontWeight: '700', fontSize: '13px' }, text: d.title }),
+          el('span', { style: { fontSize: '11px', color: 'var(--text-3)' }, text: d.desc })
+        ])
+      ]));
+    }
+  };
+
+  const rangeTabs = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } });
+  const renderRanges = () => {
+    rangeTabs.innerHTML = '';
+    for (const r of [
+      { id: 'all', label: `All Pages (1–${total})` },
+      { id: 'current', label: `Current Page (${currentIndex + 1})` },
+      { id: 'custom', label: 'Custom Range' }
+    ]) {
+      rangeTabs.appendChild(el('button', {
+        class: `chip ${rangeMode === r.id ? 'active' : ''}`,
+        style: { height: '32px', padding: '0 12px' },
+        text: r.label,
+        onclick: () => { rangeMode = r.id; renderRanges(); updateSummary(); }
+      }));
+    }
+  };
+
+  const qualityTabs = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } });
+  const renderQuality = () => {
+    qualityTabs.innerHTML = '';
+    for (const q of [
+      { label: 'Standard (1.5×)', scale: 1.5, q: 0.8 },
+      { label: 'High (2×)', scale: 2, q: 0.9 },
+      { label: 'Ultra Print (3×)', scale: 3, q: 0.95 }
+    ]) {
+      qualityTabs.appendChild(el('button', {
+        class: `chip ${scale === q.scale ? 'active' : ''}`,
+        style: { height: '32px', padding: '0 12px' },
+        text: q.label,
+        onclick: () => { scale = q.scale; jpegQuality = q.q; renderQuality(); updateSummary(); }
+      }));
+    }
+  };
+
+  nameInput.addEventListener('input', updateSummary);
+
+  rangeSection.append(
+    el('span', { class: 'field-label', text: 'Page Range' }),
+    rangeTabs,
+    customInput,
+    rangeError
+  );
+  qualitySection.append(
+    el('span', { class: 'field-label', text: 'Resolution & Quality' }),
+    qualityTabs
+  );
+  bgRow.append(
+    el('div', { class: 'setting-meta' }, [
+      el('span', { class: 'setting-label', text: 'Include Paper Template / PDF Background' }),
+      el('span', { class: 'setting-desc', text: 'Turn off to export ink only (transparent on PNG)' })
+    ]),
+    bgSwitch
+  );
+
+  renderFormats();
+  renderRanges();
+  renderQuality();
+  updateSummary();
+
+  const modal = openModal({
+    title: 'Export Note',
+    size: 'wide',
+    body: [
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'File Name' }),
+        nameInput
+      ]),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'File Format' }),
+        formatGrid
+      ]),
+      rangeSection,
+      qualitySection,
+      bgRow,
+      summaryEl
+    ],
+    footer: [
+      el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
+      exportBtn
+    ]
+  });
+
+  exportBtn.addEventListener('click', async () => {
+    const { indices, error } = resolveIndices();
+    if (error) return;
+    const filename = nameInput.value.trim() || note?.title || 'SidNote';
+    modal.close();
+    await exportPagesWithOptions({
+      note,
+      pages,
+      indices,
+      format,
+      filename,
+      scale,
+      includeBg,
+      jpegQuality
+    });
   });
 }
 
