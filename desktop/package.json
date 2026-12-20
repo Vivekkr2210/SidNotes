@@ -6,7 +6,7 @@
   "author": "Vivek",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis portable"
+    "build:win": "electron-builder --win nsis portable --x64 --publish never"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -23,8 +23,8 @@
       "www/**/*"
     ],
     "win": {
-      "icon": "www/assets/icon-512.png",
-      "artifactName": "SidNotes-${version}-${target}.${ext}",
+      "icon": "www/assets/icon.ico",
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "nsis",
@@ -37,11 +37,14 @@
       ]
     },
     "nsis": {
+      "artifactName": "SidNotes-${version}-Setup.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "SidNotes-${version}-Portable.exe"
     }
   }
 }
-

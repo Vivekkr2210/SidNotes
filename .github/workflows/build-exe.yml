@@ -25,10 +25,10 @@ jobs:
           Copy-Item index.html, manifest.webmanifest, sw.js -Destination desktop/www -Force
           Copy-Item assets, css, js -Destination desktop/www -Recurse -Force
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install desktop dependencies
         working-directory: desktop
@@ -38,6 +38,7 @@ jobs:
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: true
         run: npm run build:win
 
       - name: Upload Windows EXE artifacts
@@ -51,4 +52,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: desktop/dist/*.exe
-
