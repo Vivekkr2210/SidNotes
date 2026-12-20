@@ -131,12 +131,32 @@ export class EditorView {
     this.zoom = clamp((sw - pad) / baseW, 0.45, 1.05);
   }
 
-  applyZoom(nextZoom) {
-    this.zoom = clamp(nextZoom, 0.35, 2.5);
+  applyZoom(nextZoom, anchorClientX = null, anchorClientY = null) {
+    const prevZoom = this.zoom;
+    const targetZoom = clamp(nextZoom, 0.35, 3.0);
+    if (Math.abs(targetZoom - prevZoom) < 0.001) return;
+
+    const sc = this.scrollerEl;
+    const rect = sc.getBoundingClientRect();
+    const ax = anchorClientX ?? (rect.left + rect.width / 2);
+    const ay = anchorClientY ?? (rect.top + rect.height / 2);
+    const relX = ax - rect.left;
+    const relY = ay - rect.top;
+    // Content coordinate under the anchor BEFORE zoom
+    const contentX = (sc.scrollLeft + relX) / prevZoom;
+    const contentY = (sc.scrollTop + relY) / prevZoom;
+
+    this.zoom = targetZoom;
     for (const c of this.controllers) c.applyZoom(this.zoom);
-    const widest = Math.max(...this.pages.map((p) => p.width * this.zoom), 0);
-    this.scrollerEl.classList.toggle('zoomed-x', widest > this.scrollerEl.clientWidth - 24);
     this.zoomPill.textContent = `${Math.round(this.zoom * 100)}%`;
+
+    // Restore scroll position so the anchored spot stays right under your fingers/cursor!
+    sc.scrollLeft = Math.max(0, contentX * this.zoom - relX);
+    sc.scrollTop = Math.max(0, contentY * this.zoom - relY);
+
+    if (this.activeSelectionCtrl?.selection) {
+      this.activeSelectionCtrl.emitSelection();
+    }
 
     clearTimeout(this._sharpTimer);
     this._sharpTimer = setTimeout(() => {
@@ -147,8 +167,14 @@ export class EditorView {
   fitToWidth() {
     const sw = this.scrollerEl.clientWidth || 800;
     const baseW = this.currentPage?.width || 900;
-    this.applyZoom(clamp((sw - 64) / baseW, 0.4, 1.35));
+    this.zoom = clamp((sw - 64) / baseW, 0.4, 1.35);
+    for (const c of this.controllers) c.applyZoom(this.zoom);
+    this.zoomPill.textContent = `${Math.round(this.zoom * 100)}%`;
     this.scrollerEl.scrollLeft = 0;
+    clearTimeout(this._sharpTimer);
+    this._sharpTimer = setTimeout(() => {
+      for (const c of this.controllers) c.refreshSharp();
+    }, 200);
   }
 
   renderShell() {
@@ -193,6 +219,22 @@ export class EditorView {
       onclick: () => this.fitToWidth()
     });
 
+    this.zoomGroup = el('div', { class: 'zoom-group', title: 'Zoom controls' }, [
+      el('button', {
+        class: 'zoom-step-btn',
+        title: 'Zoom out',
+        text: '−',
+        onclick: () => this.applyZoom(this.zoom / 1.18)
+      }),
+      this.zoomPill,
+      el('button', {
+        class: 'zoom-step-btn',
+        title: 'Zoom in',
+        text: '+',
+        onclick: () => this.applyZoom(this.zoom * 1.18)
+      })
+    ]);
+
     this.audioToggleBtn = el('button', {
       class: 'icon-btn sm',
       title: 'Audio memos',
@@ -221,7 +263,7 @@ export class EditorView {
       el('div', { class: 'editor-topbar-center' }, [this.undoBtn, this.redoBtn]),
       el('div', { class: 'editor-topbar-right' }, [
         this.palmBtn,
-        this.zoomPill,
+        this.zoomGroup,
         this.audioToggleBtn,
         moreBtn
       ])
@@ -962,12 +1004,87 @@ export class EditorView {
     };
     this.scrollerEl.addEventListener('scroll', this._onScroll, { passive: true });
 
-    // Pinch / Ctrl+Wheel zoom smoothly around the stable vertical document column!
+    // Pinch-to-zoom & smooth finger scrolling (1-finger scroll when Stylus Only palm rejection is ON,
+    // 2-finger pinch-zoom + pan ALWAYS works smoothly without affecting S Pen / stylus drawing!)
+    this._activeTouches = new Map();
+    this._touchGesture = null;
+
+    this._onTouchDown = (e) => {
+      if (e.pointerType !== 'touch') return;
+      if (e.target.closest('.floating-toolbar, .lasso-bar, .page-nav-pill, .audio-drawer, .media-item-text .text-editable')) return;
+      this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this._activeTouches.size === 2) {
+        const [a, b] = [...this._activeTouches.values()];
+        const dist = Math.max(12, Math.hypot(b.x - a.x, b.y - a.y));
+        this._touchGesture = {
+          mode: 'pinch',
+          startDist: dist,
+          startZoom: this.zoom,
+          lastMidX: (a.x + b.x) / 2,
+          lastMidY: (a.y + b.y) / 2
+        };
+      } else if (this._activeTouches.size === 1 && (store.palmRejection || store.tool.activeTool === 'hand')) {
+        this._touchGesture = {
+          mode: 'scroll',
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY
+        };
+      }
+    };
+
+    this._onTouchMove = (e) => {
+      if (e.pointerType !== 'touch' || !this._activeTouches.has(e.pointerId)) return;
+      this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!this._touchGesture) return;
+
+      if (this._touchGesture.mode === 'pinch' && this._activeTouches.size >= 2) {
+        const [a, b] = [...this._activeTouches.values()];
+        const dist = Math.max(12, Math.hypot(b.x - a.x, b.y - a.y));
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        // 2-finger pan delta
+        this.scrollerEl.scrollLeft -= (mx - this._touchGesture.lastMidX);
+        this.scrollerEl.scrollTop -= (my - this._touchGesture.lastMidY);
+        this._touchGesture.lastMidX = mx;
+        this._touchGesture.lastMidY = my;
+        const ratio = dist / this._touchGesture.startDist;
+        this.applyZoom(this._touchGesture.startZoom * ratio, mx, my);
+      } else if (this._touchGesture.mode === 'scroll' && e.pointerId === this._touchGesture.pointerId) {
+        // Never scroll from palm/finger if a stylus is actively writing on any page!
+        if (this.controllers.some((c) => c.drawSession?.pointerType === 'pen' || c.laserActive)) return;
+        const dx = e.clientX - this._touchGesture.lastX;
+        const dy = e.clientY - this._touchGesture.lastY;
+        this._touchGesture.lastX = e.clientX;
+        this._touchGesture.lastY = e.clientY;
+        this.scrollerEl.scrollTop -= dy;
+        this.scrollerEl.scrollLeft -= dx;
+      }
+    };
+
+    this._onTouchEnd = (e) => {
+      if (e.pointerType !== 'touch') return;
+      this._activeTouches.delete(e.pointerId);
+      if (this._activeTouches.size < 2 && this._touchGesture?.mode === 'pinch') {
+        this._touchGesture = null;
+      }
+      if (this._activeTouches.size === 0) {
+        this._touchGesture = null;
+      }
+    };
+
+    this.scrollerEl.addEventListener('pointerdown', this._onTouchDown);
+    window.addEventListener('pointermove', this._onTouchMove);
+    window.addEventListener('pointerup', this._onTouchEnd);
+    window.addEventListener('pointercancel', this._onTouchEnd);
+
+    // Desktop Ctrl+Wheel / trackpad pinch zoom anchored cleanly around cursor!
     this._onWheel = (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const factor = Math.exp(-e.deltaY * 0.0022);
-        this.applyZoom(this.zoom * factor);
+        const factor = Math.exp(-e.deltaY * 0.0024);
+        this.applyZoom(this.zoom * factor, e.clientX, e.clientY);
       }
     };
     this.scrollerEl.addEventListener('wheel', this._onWheel, { passive: false });
@@ -1028,6 +1145,12 @@ export class EditorView {
     clearTimeout(this._sharpTimer);
     if (this._onScroll && this.scrollerEl) this.scrollerEl.removeEventListener('scroll', this._onScroll);
     if (this._onWheel && this.scrollerEl) this.scrollerEl.removeEventListener('wheel', this._onWheel);
+    if (this._onTouchDown && this.scrollerEl) this.scrollerEl.removeEventListener('pointerdown', this._onTouchDown);
+    if (this._onTouchMove) window.removeEventListener('pointermove', this._onTouchMove);
+    if (this._onTouchEnd) {
+      window.removeEventListener('pointerup', this._onTouchEnd);
+      window.removeEventListener('pointercancel', this._onTouchEnd);
+    }
     if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
     if (this._onPaste) window.removeEventListener('paste', this._onPaste);
   }

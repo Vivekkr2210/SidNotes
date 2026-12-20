@@ -116,10 +116,12 @@ export class PageCanvasController {
   }
 
   syncTouchAction() {
-    // Crucial for stability: when Palm Rejection is ON or Hand tool is active,
-    // touch fingers ONLY scroll natively (never wobble or accidentally draw!).
-    const touchScrolls = store.palmRejection || store.tool.activeTool === 'hand';
-    this.sheetEl.style.touchAction = touchScrolls ? 'pan-y pan-x' : 'none';
+    // CRITICAL FOR TABLETS (Android Chrome / WebView / Samsung Internet / iPad Safari):
+    // Keep touch-action: none ALWAYS on the drawing sheet!
+    // If touch-action is pan-y/pan-x, browsers hijack S Pen / stylus drags after a few pixels,
+    // fire pointercancel, and scroll the page instead of drawing.
+    // Finger scrolling & 2-finger pinch-zoom are handled cleanly in JS by EditorView.
+    this.sheetEl.style.touchAction = 'none';
     this.mediaLayerEl.classList.toggle('interactive', store.tool.activeTool === 'text');
   }
 
@@ -448,13 +450,29 @@ export class PageCanvasController {
     this._onDown = (e) => this.handlePointerDown(e);
     this._onMove = (e) => this.handlePointerMove(e);
     this._onUp = (e) => this.handlePointerUp(e);
+    this._onCancel = (e) => this.handlePointerCancel(e);
     this._onCtx = (e) => e.preventDefault();
+    // Prevent iPad Safari / Android WebView from hijacking stylus drags into scrolling
+    this._onTouchMoveGuard = (e) => {
+      if (e.target.closest('.media-item-text .text-editable')) return;
+      e.preventDefault();
+    };
+    this._onTouchStartGuard = (e) => {
+      if (e.target.closest('.media-item-text .text-editable')) return;
+      // Block native scroll immediately when stylus touches screen
+      const hasStylus = [...(e.touches || [])].some((t) => t.touchType === 'stylus');
+      if (hasStylus || store.tool.activeTool !== 'hand') {
+        if (hasStylus || !store.palmRejection) e.preventDefault();
+      }
+    };
 
     this.sheetEl.addEventListener('pointerdown', this._onDown);
     window.addEventListener('pointermove', this._onMove);
     window.addEventListener('pointerup', this._onUp);
-    window.addEventListener('pointercancel', this._onUp);
+    window.addEventListener('pointercancel', this._onCancel);
     this.sheetEl.addEventListener('contextmenu', this._onCtx);
+    this.sheetEl.addEventListener('touchstart', this._onTouchStartGuard, { passive: false });
+    this.sheetEl.addEventListener('touchmove', this._onTouchMoveGuard, { passive: false });
   }
 
   destroy() {
@@ -463,10 +481,34 @@ export class PageCanvasController {
     this.sheetEl.removeEventListener('pointerdown', this._onDown);
     window.removeEventListener('pointermove', this._onMove);
     window.removeEventListener('pointerup', this._onUp);
-    window.removeEventListener('pointercancel', this._onUp);
+    window.removeEventListener('pointercancel', this._onCancel);
     this.sheetEl.removeEventListener('contextmenu', this._onCtx);
+    this.sheetEl.removeEventListener('touchstart', this._onTouchStartGuard);
+    this.sheetEl.removeEventListener('touchmove', this._onTouchMoveGuard);
     this.mediaLayer?.destroy();
     this.slotEl.remove();
+  }
+
+  handlePointerCancel(e) {
+    // Cleanly commit any real pen stroke that was interrupted by OS gesture instead of silently losing it
+    if (this.drawSession && e.pointerId === this.drawSession.pointerId) {
+      if (this.drawSession.mode === 'stroke' && this.drawSession.stroke?.points?.length >= 2) {
+        this.handlePointerUp(e);
+        return;
+      }
+      clearTimeout(this.snapTimer);
+      this.drawSession = null;
+      this.redrawLive();
+      this.redrawOverlay();
+    }
+    if (this.laserActive && e.pointerId === this.laserActive.pointerId) {
+      this.laserDot = null;
+      this.laserActive = null;
+      this.ensureLaserLoop();
+    }
+    if (this.lassoAction && e.pointerId === this.lassoAction.pointerId) {
+      this.lassoAction = null;
+    }
   }
 
   isStylusEraserButton(e) {
@@ -476,7 +518,9 @@ export class PageCanvasController {
 
   handlePointerDown(e) {
     if (e.target.closest('.media-item')) return;
-    // When palm rejection is ON, finger touch strictly scrolls natively!
+    // If a pen/stylus is actively drawing, ignore accidental palm/touch contacts completely!
+    if (e.pointerType === 'touch' && this.drawSession?.pointerType === 'pen') return;
+    // When palm rejection is ON or Hand tool is active, finger touch is handled by EditorView (scroll / pinch-zoom)!
     if (e.pointerType === 'touch' && (store.palmRejection || store.tool.activeTool === 'hand')) return;
     if (store.tool.activeTool === 'hand') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -573,6 +617,7 @@ export class PageCanvasController {
     this.drawSession = {
       mode: 'stroke',
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       stroke: {
         id: uid('st'),
         tool: activeTool,

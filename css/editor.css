@@ -281,12 +281,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 28px 24px 128px;
-}
-
-.doc-scroller.zoomed-x {
   align-items: flex-start;
+  padding: 28px 24px 128px;
 }
 
 .doc-column {
@@ -296,6 +292,49 @@
   gap: 20px;
   flex-shrink: 0;
   margin: 0 auto;
+  min-width: max-content;
+}
+
+.doc-add-page-btn {
+  margin: 20px auto 0;
+}
+
+.zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 3px;
+  border-radius: 10px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.zoom-step-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.zoom-step-btn:hover {
+  background: var(--bg-surface-3);
+  color: var(--text-1);
+}
+
+.zoom-group .zoom-pill {
+  background: transparent;
+  border: none;
+  height: 26px;
+  min-width: 46px;
+  padding: 0 4px;
 }
 
 .page-slot {
@@ -333,6 +372,8 @@
   transform-origin: top left;
   touch-action: none;
   -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .page-sheet canvas {
