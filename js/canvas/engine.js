@@ -58,8 +58,10 @@ export class CanvasEngine {
   }
 
   get renderDpr() {
-    // Boost sharpness slightly when zoomed in, capped for tablet RAM
-    return clamp(this.dpr * Math.min(this.zoom, 1.8), 1, 2.5);
+    // Boost sharpness slightly when zoomed in, capped for tablet/mobile RAM (especially on infinite canvases!)
+    const maxDim = this.page ? Math.max(this.page.width, this.page.height) : 1200;
+    const cap = maxDim > 2200 ? 1.15 : 2.5;
+    return clamp(this.dpr * Math.min(this.zoom, 1.8), 1, cap);
   }
 
   async setPage(page, resetHistory = true) {
@@ -74,6 +76,8 @@ export class CanvasEngine {
       this.emitHistory();
     }
 
+    this.sheetEl.classList.toggle('infinite', !!page.infinite);
+    this.stageEl.classList.toggle('infinite-stage', !!page.infinite);
     this.sheetEl.style.width = `${page.width}px`;
     this.sheetEl.style.height = `${page.height}px`;
 
@@ -93,6 +97,27 @@ export class CanvasEngine {
     if (!this.page) return;
     const sw = this.stageEl.clientWidth || 800;
     const sh = this.stageEl.clientHeight || 600;
+    if (this.page.infinite) {
+      // Fit to drawn content if present, otherwise center neatly at 100% zoom
+      const rects = [];
+      for (const s of this.page.strokes || []) rects.push(getStrokeBounds(s));
+      for (const shItem of this.page.shapes || []) rects.push(getShapeBounds(shItem));
+      for (const it of this.page.items || []) rects.push({ x: it.x, y: it.y, w: it.w, h: it.h });
+      const content = unionBounds(rects);
+      if (content && content.w > 20 && content.h > 20) {
+        const zx = (sw - padding * 2) / content.w;
+        const zy = (sh - padding * 2) / content.h;
+        this.zoom = clamp(Math.min(zx, zy, 1.35), 0.35, 3);
+        this.panX = sw / 2 - (content.x + content.w / 2) * this.zoom;
+        this.panY = sh / 2 - (content.y + content.h / 2) * this.zoom;
+      } else {
+        this.zoom = 1;
+        this.panX = sw / 2 - (this.page.width / 2);
+        this.panY = sh / 2 - (this.page.height / 2);
+      }
+      this.applyTransform();
+      return;
+    }
     const zx = (sw - padding * 2) / this.page.width;
     const zy = (sh - padding * 2) / this.page.height;
     this.zoom = clamp(Math.min(zx, zy, 1.25), 0.25, 4);

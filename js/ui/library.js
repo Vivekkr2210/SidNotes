@@ -27,6 +27,8 @@ import {
   closePopover,
   openSettingsModal
 } from './modals.js';
+import { renderCoverElement, openCoverDesignerModal } from './covers.js';
+import { syncManager, openSyncAndAppsModal } from '../sync/syncManager.js';
 
 export class LibraryView {
   constructor(mountEl, { onOpenNote }) {
@@ -102,6 +104,17 @@ export class LibraryView {
     });
     this.updateThemeIcon();
 
+    this.syncPill = el('button', {
+      class: 'sync-pill',
+      title: 'Sync PC & Tablet / Download APK & EXE',
+      onclick: () => openSyncAndAppsModal()
+    }, [
+      el('span', { class: 'sync-dot' }),
+      this.syncLabel = el('span', { text: 'Sync & Apps' })
+    ]);
+    syncManager.onChange((st) => this.updateSyncPill(st));
+    this.updateSyncPill({ status: syncManager.status, enabled: syncManager.config.enabled });
+
     this.contentEl = el('div', { class: 'lib-content' });
 
     const topbar = el('header', { class: 'lib-topbar' }, [
@@ -117,6 +130,7 @@ export class LibraryView {
       ]),
       el('div', { class: 'lib-topbar-spacer' }),
       el('div', { class: 'lib-topbar-actions' }, [
+        this.syncPill,
         el('button', {
           class: 'btn btn-secondary btn-sm',
           title: 'Import PDF to annotate',
@@ -130,6 +144,7 @@ export class LibraryView {
             onBackupImported: async (file) => {
               await importBackupFile(file);
               await this.refresh();
+              syncManager.schedulePush();
             }
           })
         }, icon('settings', 19))
@@ -156,6 +171,20 @@ export class LibraryView {
   updateThemeIcon() {
     this.themeBtn.innerHTML = '';
     this.themeBtn.appendChild(icon(store.theme === 'dark' ? 'sun' : 'moon', 19));
+  }
+
+  updateSyncPill(st) {
+    if (!this.syncPill) return;
+    this.syncPill.className = `sync-pill ${st.status || ''}`;
+    const map = {
+      disabled: 'Sync & Apps',
+      idle: 'Sync Ready',
+      syncing: 'Syncing...',
+      synced: 'Synced',
+      offline: 'Offline',
+      error: 'Sync Error'
+    };
+    this.syncLabel.textContent = map[st.status] || 'Sync & Apps';
   }
 
   toggleSidebar(forceCollapsed) {
@@ -448,9 +477,16 @@ export class LibraryView {
 
     const badges = el('div', { class: 'note-badges' }, [
       n.pinned ? el('span', { class: 'note-badge pin' }, icon('pin', 11)) : null,
+      n.mode === 'infinite' ? el('span', { class: 'note-badge inf', text: '∞' }) : null,
       n.hasPdf ? el('span', { class: 'note-badge pdf', text: 'PDF' }) : null,
       (n.audioCount || 0) > 0 ? el('span', { class: 'note-badge audio' }, icon('mic', 11)) : null
     ]);
+
+    const thumbContent = n.cover && n.cover.enabled !== false
+      ? renderCoverElement(n.cover, n.title)
+      : n.thumbnail
+        ? el('img', { src: n.thumbnail, alt: n.title, loading: 'lazy' })
+        : el('div', { class: 'note-thumb-placeholder' }, icon('notes', 34));
 
     return el('div', {
       class: 'note-card',
@@ -460,16 +496,14 @@ export class LibraryView {
       }
     }, [
       el('div', { class: 'note-thumb' }, [
-        n.thumbnail
-          ? el('img', { src: n.thumbnail, alt: n.title, loading: 'lazy' })
-          : el('div', { class: 'note-thumb-placeholder' }, icon('notes', 34)),
+        thumbContent,
         badges,
         menuBtn
       ]),
       el('div', { class: 'note-card-body' }, [
         el('div', { class: 'note-card-title', text: n.title || 'Untitled Note' }),
         el('div', { class: 'note-card-meta' }, [
-          el('span', { text: `${n.pageOrder?.length || 1} pg · ${formatRelativeDate(n.updatedAt)}` }),
+          el('span', { text: `${n.mode === 'infinite' ? 'Infinite' : `${n.pageOrder?.length || 1} pg`} · ${formatRelativeDate(n.updatedAt)}` }),
           folder ? el('span', { class: 'folder-dot', style: { background: folder.color }, title: folder.name }) : null
         ]),
         n.tags?.length ? el('div', { class: 'note-card-tags' }, n.tags.slice(0, 3).map((t) => el('span', { class: 'mini-tag', text: `#${t}` }))) : null
@@ -554,10 +588,30 @@ export class LibraryView {
           onclick: async () => {
             closePopover();
             n.pinned = !n.pinned;
+            n.updatedAt = Date.now();
             await putNote(n);
+            syncManager.schedulePush();
             await this.refresh();
           }
         }, [icon('pin', 16), n.pinned ? 'Unpin Note' : 'Pin Note']),
+        el('button', {
+          class: 'menu-item',
+          onclick: () => {
+            closePopover();
+            openCoverDesignerModal({
+              noteTitle: n.title,
+              currentCover: n.cover || null,
+              onApply: async (cover) => {
+                n.cover = cover;
+                n.updatedAt = Date.now();
+                await putNote(n);
+                syncManager.schedulePush();
+                await this.refresh();
+                showToast(cover ? 'Cover updated' : 'Using page thumbnail', 'success');
+              }
+            });
+          }
+        }, [icon('book', 16), 'Customize Cover']),
         el('button', {
           class: 'menu-item',
           onclick: async () => {
@@ -651,16 +705,18 @@ export class LibraryView {
     const defaultFolder = store.activeFilter.type === 'folder' ? store.activeFilter.id : null;
     openNewNoteModal({
       defaultFolderId: defaultFolder,
-      onCreate: async ({ title, folderId, template, paperColor }) => {
+      onCreate: async ({ title, folderId, template, paperColor, infinite, cover }) => {
         const noteId = uid('note');
-        const page = createPageData(noteId, { template, paperColor });
-        const thumb = await generateThumbnailDataUrl(page);
+        const page = createPageData(noteId, { template, paperColor, infinite: !!infinite });
+        const thumb = infinite ? null : await generateThumbnailDataUrl(page);
         const now = Date.now();
         const note = {
           id: noteId,
           title,
           folderId,
-          tags: [],
+          mode: infinite ? 'infinite' : 'pages',
+          cover: cover || null,
+          tags: infinite ? ['infinite'] : [],
           pinned: false,
           trashed: false,
           trashedAt: null,
@@ -676,6 +732,7 @@ export class LibraryView {
         };
         await putNote(note);
         await putPage(page);
+        syncManager.schedulePush();
         await this.refresh();
         this.onOpenNote(noteId);
       }

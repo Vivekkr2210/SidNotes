@@ -51,6 +51,12 @@ export function sizeCanvasDpr(canvas, logicalW, logicalH, dpr) {
 
 export async function renderBackgroundLayer(canvas, page, dpr = 1) {
   const ctx = sizeCanvasDpr(canvas, page.width, page.height, dpr);
+  if (page.infinite) {
+    // Seamless infinite canvas backdrop painted softly on sheet
+    ctx.clearRect(0, 0, page.width, page.height);
+    drawTemplate(ctx, page.width, page.height, page.template || 'dotted', page.paperColor || '#FFFFFF', page.templateOptions);
+    return;
+  }
   if (page.pdfBgId) {
     const img = await loadAssetImage(page.pdfBgId);
     if (img) {
@@ -60,7 +66,7 @@ export async function renderBackgroundLayer(canvas, page, dpr = 1) {
       return;
     }
   }
-  drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+  drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF', page.templateOptions);
 }
 
 export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
@@ -105,10 +111,10 @@ export async function renderPageToCanvas(page, scale = 1, options = {}) {
         ctx.fillRect(0, 0, page.width, page.height);
         ctx.drawImage(bgImg, 0, 0, page.width, page.height);
       } else {
-        drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+        drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF', page.templateOptions);
       }
     } else {
-      drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+      drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF', page.templateOptions);
     }
   }
 

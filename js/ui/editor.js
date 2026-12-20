@@ -18,6 +18,9 @@ import { FloatingToolbar } from './toolbar.js';
 import { AudioDrawer } from './audio.js';
 import { rasterizePdfToPages } from '../pdf/pdfManager.js';
 import { exportNoteAsPdf, exportPageAsPng, exportSingleNoteBackup } from '../export/exporter.js';
+import { openHandwritingToTextModal } from '../ocr/handwriting.js';
+import { openCoverDesignerModal } from './covers.js';
+import { syncManager } from '../sync/syncManager.js';
 import {
   openModal,
   openPopover,
@@ -215,6 +218,10 @@ export class EditorView {
 
     // Floating Lasso Selection Bar
     this.lassoBar = el('div', { class: 'lasso-bar hidden' }, [
+      el('button', {
+        title: 'Convert selected handwriting to editable text',
+        onclick: () => this.convertHandwriting(true)
+      }, [icon('sparkles', 14), 'To Text']),
       el('button', { onclick: () => this.engine?.duplicateSelection() }, [icon('copy', 14), 'Duplicate']),
       el('button', {
         onclick: (e) => {
@@ -352,6 +359,7 @@ export class EditorView {
     await putPage(page);
     await this.persistNoteMeta();
     this.saveDot.classList.remove('saving');
+    syncManager.schedulePush();
   }
 
   async persistNoteMeta() {
@@ -581,6 +589,36 @@ export class EditorView {
     });
   }
 
+  convertHandwriting(selectedOnly = false) {
+    const page = this.currentPage;
+    if (!page) return;
+    let strokes = page.strokes || [];
+    if (selectedOnly && this.engine?.selection?.strokeIds?.size) {
+      const ids = this.engine.selection.strokeIds;
+      strokes = strokes.filter((s) => ids.has(s.id));
+    }
+    openHandwritingToTextModal({
+      strokes,
+      onInsertText: (text, bounds) => {
+        this.mediaLayer.addTextBox(
+          Math.max(24, Math.round(bounds.x)),
+          Math.max(24, Math.round(bounds.y + bounds.h + 18)),
+          text
+        );
+        this.syncMediaInteractivity();
+      },
+      onReplaceStrokes: (text, bounds, strokeIds) => {
+        this.engine.pushSnapshot();
+        page.strokes = page.strokes.filter((s) => !strokeIds.has(s.id));
+        this.engine.clearSelection();
+        this.engine.redrawInk();
+        this.mediaLayer.addTextBox(Math.max(24, Math.round(bounds.x)), Math.max(24, Math.round(bounds.y)), text);
+        this.syncMediaInteractivity();
+        this.markDirty();
+      }
+    });
+  }
+
   openMoreMenu(anchor) {
     const items = [
       el('button', {
@@ -588,12 +626,14 @@ export class EditorView {
         onclick: () => {
           closePopover();
           openTemplateModal({
-            title: 'Change Page Template',
+            title: 'Customize Page Template',
             currentTemplate: this.currentPage?.template,
             currentPaperColor: this.currentPage?.paperColor,
-            onApply: async ({ template, paperColor }) => {
+            currentOptions: this.currentPage?.templateOptions,
+            onApply: async ({ template, paperColor, templateOptions }) => {
               this.currentPage.template = template;
               this.currentPage.paperColor = paperColor;
+              this.currentPage.templateOptions = templateOptions;
               if (this.currentPage.pdfBgId) {
                 const ok = await confirmDialog({
                   title: 'Replace PDF Background?',
@@ -608,7 +648,49 @@ export class EditorView {
             }
           });
         }
-      }, [icon('template', 16), 'Page Template & Color']),
+      }, [icon('sliders', 16), 'Template & Line Settings']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          this.convertHandwriting(false);
+        }
+      }, [icon('sparkles', 16), 'Handwriting to Text (OCR)']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          openCoverDesignerModal({
+            noteTitle: this.note.title,
+            currentCover: this.note.cover || null,
+            onApply: async (cover) => {
+              this.note.cover = cover;
+              await this.persistNoteMeta();
+              syncManager.schedulePush();
+              showToast(cover ? 'Notebook cover updated' : 'Using page thumbnail', 'success');
+            }
+          });
+        }
+      }, [icon('book', 16), 'Customize Notebook Cover']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          this.currentPage.infinite = !this.currentPage.infinite;
+          if (this.currentPage.infinite) {
+            this.currentPage.width = Math.max(this.currentPage.width, 3600);
+            this.currentPage.height = Math.max(this.currentPage.height, 2800);
+            this.note.mode = 'infinite';
+          } else {
+            this.currentPage.width = 900;
+            this.currentPage.height = 1200;
+            this.note.mode = 'pages';
+          }
+          this.engine.setPage(this.currentPage, false).then(() => this.engine.fitToStage());
+          this.markDirty();
+          showToast(this.currentPage.infinite ? 'Switched to Infinite Canvas' : 'Switched to Standard Page', 'info');
+        }
+      }, [icon('infinity', 16), this.currentPage?.infinite ? 'Switch to Standard Page' : 'Switch to Infinite Canvas']),
       el('button', {
         class: 'menu-item',
         onclick: () => { closePopover(); this.openTagsModal(); }

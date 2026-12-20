@@ -92,6 +92,7 @@ export async function putFolder(folder) {
 }
 
 export async function deleteFolder(folderId) {
+  await recordTombstone('folder', folderId);
   return tx(['folders', 'notes'], 'readwrite', async (t) => {
     t.objectStore('folders').delete(folderId);
     const notes = await reqToPromise(t.objectStore('notes').index('folderId').getAll(folderId));
@@ -121,6 +122,7 @@ export async function putNote(note) {
 }
 
 export async function deleteNotePermanent(noteId) {
+  await recordTombstone('note', noteId);
   return tx(['notes', 'pages', 'assets'], 'readwrite', async (t) => {
     t.objectStore('notes').delete(noteId);
     const pages = await reqToPromise(t.objectStore('pages').index('noteId').getAll(noteId));
@@ -130,14 +132,34 @@ export async function deleteNotePermanent(noteId) {
   });
 }
 
+// Sync tombstones stored in prefs so deletes propagate between PC & tablet
+export async function recordTombstone(kind, id) {
+  try {
+    const list = (await getPref('sync_tombstones', [])) || [];
+    const filtered = list.filter((t) => !(t.kind === kind && t.id === id));
+    filtered.push({ kind, id, deletedAt: Date.now() });
+    // Keep last 500 tombstones
+    await setPref('sync_tombstones', filtered.slice(-500));
+  } catch {
+    // ignore
+  }
+}
+
+export async function getTombstones() {
+  return (await getPref('sync_tombstones', [])) || [];
+}
+
 // Pages
 export function createPageData(noteId, opts = {}) {
+  const infinite = !!opts.infinite;
   return {
     id: opts.id || uid('pg'),
     noteId,
-    width: opts.width || 900,
-    height: opts.height || 1200,
-    template: opts.template || 'lined',
+    infinite,
+    width: opts.width || (infinite ? 3600 : 900),
+    height: opts.height || (infinite ? 2800 : 1200),
+    template: opts.template || (infinite ? 'dotted' : 'lined'),
+    templateOptions: opts.templateOptions || null,
     paperColor: opts.paperColor || '#FFFFFF',
     pdfBgId: opts.pdfBgId || null,
     strokes: opts.strokes || [],

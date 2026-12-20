@@ -2,7 +2,7 @@
 import { el, formatBytes, showToast } from '../utils.js';
 import { icon } from '../icons.js';
 import { store, FOLDER_COLORS } from '../state.js';
-import { TEMPLATES, PAPER_COLORS, createTemplateThumbCanvas } from '../canvas/templates.js';
+import { TEMPLATES, PAPER_COLORS, DEFAULT_TEMPLATE_OPTIONS, createTemplateThumbCanvas } from '../canvas/templates.js';
 import { getStorageEstimate } from '../db.js';
 import { exportFullBackup } from '../export/exporter.js';
 
@@ -131,6 +131,8 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
   let selectedTemplate = 'lined';
   let selectedPaper = '#FFFFFF';
   let selectedFolder = defaultFolderId;
+  let noteMode = 'pages'; // 'pages' | 'infinite'
+  let coverPreset = ''; // '' = live thumbnail
 
   const titleInput = el('input', {
     class: 'input',
@@ -138,6 +140,52 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
     placeholder: 'Untitled Note',
     value: ''
   });
+
+  const modeRow = el('div', { style: { display: 'flex', gap: '8px' } });
+  const renderMode = () => {
+    modeRow.innerHTML = '';
+    for (const m of [
+      { id: 'pages', label: 'Standard Pages', ic: 'pages' },
+      { id: 'infinite', label: 'Infinite Canvas', ic: 'infinity' }
+    ]) {
+      modeRow.appendChild(el('button', {
+        class: `chip ${noteMode === m.id ? 'active' : ''}`,
+        style: { height: '34px', padding: '0 13px', fontSize: '12.5px' },
+        onclick: () => {
+          noteMode = m.id;
+          if (noteMode === 'infinite' && selectedTemplate === 'lined') selectedTemplate = 'dotted';
+          renderMode();
+          renderGrid();
+        }
+      }, [icon(m.ic, 15), m.label]));
+    }
+  };
+  renderMode();
+
+  const coverRow = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '7px', alignItems: 'center' } });
+  const coverSwatches = [
+    { id: '', label: 'Page Preview', bg: 'var(--bg-surface-3)' },
+    { id: 'cobalt', label: 'Cobalt', bg: 'linear-gradient(145deg, #3B6EF5, #1E40AF)' },
+    { id: 'indigo', label: 'Indigo', bg: 'linear-gradient(145deg, #6366F1, #312E81)' },
+    { id: 'emerald', label: 'Emerald', bg: 'linear-gradient(145deg, #10B981, #047857)' },
+    { id: 'crimson', label: 'Crimson', bg: 'linear-gradient(145deg, #E11D48, #9F1239)' },
+    { id: 'amber', label: 'Amber', bg: 'linear-gradient(145deg, #F59E0B, #B45309)' },
+    { id: 'slate', label: 'Slate', bg: 'linear-gradient(145deg, #334155, #0F172A)' },
+    { id: 'sakura', label: 'Blush', bg: 'linear-gradient(145deg, #FCE7F3, #FBCFE8)' }
+  ];
+  const renderCovers = () => {
+    coverRow.innerHTML = '';
+    for (const c of coverSwatches) {
+      coverRow.appendChild(el('button', {
+        class: `paper-color-btn ${coverPreset === c.id ? 'active' : ''}`,
+        onclick: () => { coverPreset = c.id; renderCovers(); }
+      }, [
+        el('span', { class: 'paper-color-dot', style: { background: c.bg } }),
+        el('span', { text: c.label })
+      ]));
+    }
+  };
+  renderCovers();
 
   const gridEl = el('div', { class: 'template-grid' });
   const renderGrid = () => {
@@ -199,6 +247,14 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
         ])
       ]),
       el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Canvas Mode' }),
+        modeRow
+      ]),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Notebook Cover (optional)' }),
+        coverRow
+      ]),
+      el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Paper Color' }),
         colorRow
       ]),
@@ -218,7 +274,9 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
             title,
             folderId: selectedFolder,
             template: selectedTemplate,
-            paperColor: selectedPaper
+            paperColor: selectedPaper,
+            infinite: noteMode === 'infinite',
+            cover: coverPreset ? { enabled: true, preset: coverPreset, pattern: 'spine', label: title, subtitle: '', emoji: noteMode === 'infinite' ? '∞' : '📓' } : null
           });
         }
       }, [icon('plus', 17), 'Create Note'])
@@ -228,15 +286,16 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
   setTimeout(() => titleInput.focus(), 60);
 }
 
-export function openTemplateModal({ currentTemplate, currentPaperColor, title = 'Page Template', onApply }) {
+export function openTemplateModal({ currentTemplate, currentPaperColor, currentOptions = null, title = 'Page Template & Customization', onApply }) {
   let selectedTemplate = currentTemplate || 'lined';
   let selectedPaper = currentPaperColor || '#FFFFFF';
+  const tplOpts = { ...DEFAULT_TEMPLATE_OPTIONS, ...(currentOptions || {}) };
 
   const gridEl = el('div', { class: 'template-grid' });
   const renderGrid = () => {
     gridEl.innerHTML = '';
     for (const tpl of TEMPLATES) {
-      const thumb = createTemplateThumbCanvas(tpl.id, selectedPaper, 96, 128);
+      const thumb = createTemplateThumbCanvas(tpl.id, selectedPaper, 96, 128, tplOpts);
       gridEl.appendChild(el('div', {
         class: `template-card ${selectedTemplate === tpl.id ? 'active' : ''}`,
         onclick: () => { selectedTemplate = tpl.id; renderGrid(); }
@@ -263,6 +322,70 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, title = 
   };
   renderColors();
 
+  const spacingVal = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${tplOpts.spacing}px` });
+  const opVal = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${Math.round(tplOpts.lineOpacity * 100)}%` });
+  const dotVal = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${tplOpts.dotSize}px` });
+
+  const marginSwitch = el('button', {
+    class: `switch ${tplOpts.showMargin !== false ? 'on' : ''}`,
+    onclick: () => {
+      tplOpts.showMargin = !tplOpts.showMargin;
+      marginSwitch.classList.toggle('on', tplOpts.showMargin);
+      renderGrid();
+    }
+  });
+
+  const customControls = el('div', { class: 'tpl-customize-grid' }, [
+    el('div', { class: 'field' }, [
+      el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+        el('span', { class: 'field-label', text: 'Line / Grid Spacing' }),
+        spacingVal
+      ]),
+      el('input', {
+        class: 'range', type: 'range', min: '18', max: '64', step: '2', value: tplOpts.spacing,
+        oninput: (e) => { tplOpts.spacing = parseInt(e.target.value, 10); spacingVal.textContent = `${tplOpts.spacing}px`; renderGrid(); }
+      })
+    ]),
+    el('div', { class: 'field' }, [
+      el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+        el('span', { class: 'field-label', text: 'Line Opacity' }),
+        opVal
+      ]),
+      el('input', {
+        class: 'range', type: 'range', min: '0.08', max: '0.65', step: '0.02', value: tplOpts.lineOpacity,
+        oninput: (e) => { tplOpts.lineOpacity = parseFloat(e.target.value); opVal.textContent = `${Math.round(tplOpts.lineOpacity * 100)}%`; renderGrid(); }
+      })
+    ]),
+    el('div', { class: 'field' }, [
+      el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+        el('span', { class: 'field-label', text: 'Dot Size' }),
+        dotVal
+      ]),
+      el('input', {
+        class: 'range', type: 'range', min: '1.0', max: '3.5', step: '0.2', value: tplOpts.dotSize,
+        oninput: (e) => { tplOpts.dotSize = parseFloat(e.target.value); dotVal.textContent = `${tplOpts.dotSize}px`; renderGrid(); }
+      })
+    ]),
+    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
+      el('span', { class: 'field-label', text: 'Margin Line (Ruled)' }),
+      marginSwitch
+    ]),
+    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
+      el('span', { class: 'field-label', text: 'Custom Line Color' }),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
+        el('input', {
+          type: 'color', value: tplOpts.lineColor || '#64748B',
+          style: { width: '30px', height: '26px', border: 'none', background: 'none', cursor: 'pointer' },
+          oninput: (e) => { tplOpts.lineColor = e.target.value; renderGrid(); }
+        }),
+        el('button', {
+          class: 'btn btn-ghost btn-sm', text: 'Auto',
+          onclick: () => { tplOpts.lineColor = null; renderGrid(); }
+        })
+      ])
+    ])
+  ]);
+
   const modal = openModal({
     title,
     size: 'wide',
@@ -274,6 +397,10 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, title = 
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Template' }),
         gridEl
+      ]),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Customize Lines & Grid' }),
+        customControls
       ])
     ],
     footer: [
@@ -283,7 +410,7 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, title = 
         text: 'Apply',
         onclick: () => {
           modal.close();
-          onApply?.({ template: selectedTemplate, paperColor: selectedPaper });
+          onApply?.({ template: selectedTemplate, paperColor: selectedPaper, templateOptions: { ...tplOpts } });
         }
       })
     ]

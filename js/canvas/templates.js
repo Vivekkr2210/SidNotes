@@ -26,30 +26,55 @@ export function getTemplateName(id) {
   return TEMPLATES.find((t) => t.id === id)?.name || 'Blank';
 }
 
-export function drawTemplate(ctx, width, height, templateId = 'blank', paperColor = '#FFFFFF') {
+export const DEFAULT_TEMPLATE_OPTIONS = {
+  spacing: 34,        // px between lines / grid / dots (20..64)
+  showMargin: true,   // red left margin line on ruled paper
+  lineOpacity: 0.24,  // 0.08..0.65
+  lineColor: null,    // optional hex override
+  dotSize: 1.6        // 1.0..3.5
+};
+
+function hexToRgbTuple(hex) {
+  let c = (hex || '#64748B').replace('#', '');
+  if (c.length === 3) c = c.split('').map((x) => x + x).join('');
+  const n = parseInt(c, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function drawTemplate(ctx, width, height, templateId = 'blank', paperColor = '#FFFFFF', opts = null) {
   ctx.save();
   ctx.fillStyle = paperColor || '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
+  const o = { ...DEFAULT_TEMPLATE_OPTIONS, ...(opts || {}) };
   const dark = isDarkColor(paperColor || '#FFFFFF');
-  const lineMain = dark ? 'rgba(203, 213, 225, 0.16)' : 'rgba(100, 116, 139, 0.22)';
-  const lineSoft = dark ? 'rgba(203, 213, 225, 0.09)' : 'rgba(100, 116, 139, 0.14)';
-  const lineAccent = dark ? 'rgba(248, 113, 113, 0.34)' : 'rgba(239, 68, 68, 0.30)';
-  const dotColor = dark ? 'rgba(203, 213, 225, 0.28)' : 'rgba(100, 116, 139, 0.34)';
+  const op = Math.max(0.06, Math.min(0.85, o.lineOpacity ?? 0.24));
+  const baseRgb = o.lineColor
+    ? hexToRgbTuple(o.lineColor)
+    : dark ? [203, 213, 225] : [100, 116, 139];
+
+  const rgba = (a) => `rgba(${baseRgb[0]}, ${baseRgb[1]}, ${baseRgb[2]}, ${a})`;
+  const lineMain = rgba(op);
+  const lineSoft = rgba(op * 0.62);
+  const lineAccent = dark ? 'rgba(248, 113, 113, 0.36)' : 'rgba(239, 68, 68, 0.32)';
+  const dotColor = rgba(Math.min(0.85, op * 1.45));
 
   ctx.lineWidth = 1;
 
   if (templateId === 'lined' || templateId === 'wide' || templateId === 'narrow') {
-    const gap = templateId === 'wide' ? 46 : templateId === 'narrow' ? 28 : 36;
+    const defaultGap = templateId === 'wide' ? 46 : templateId === 'narrow' ? 28 : 36;
+    const gap = Math.max(18, Math.min(72, opts?.spacing || defaultGap));
     const topMargin = 88;
-    // Left red margin rule
-    ctx.strokeStyle = lineAccent;
-    ctx.beginPath();
-    ctx.moveTo(96, 0);
-    ctx.lineTo(96, height);
-    ctx.stroke();
+    // Optional left red margin rule
+    if (o.showMargin !== false) {
+      ctx.strokeStyle = lineAccent;
+      ctx.beginPath();
+      ctx.moveTo(96, 0);
+      ctx.lineTo(96, height);
+      ctx.stroke();
+    }
 
-    // Header double line
+    // Header rule
     ctx.strokeStyle = lineMain;
     ctx.beginPath();
     ctx.moveTo(0, topMargin);
@@ -64,7 +89,7 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
     }
     ctx.stroke();
   } else if (templateId === 'grid') {
-    const gap = 30;
+    const gap = Math.max(18, Math.min(72, opts?.spacing || 30));
     ctx.strokeStyle = lineSoft;
     ctx.beginPath();
     for (let x = gap; x < width; x += gap) {
@@ -90,12 +115,13 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
     }
     ctx.stroke();
   } else if (templateId === 'dotted') {
-    const gap = 30;
+    const gap = Math.max(18, Math.min(72, opts?.spacing || 30));
+    const dr = Math.max(0.9, Math.min(3.8, o.dotSize || 1.6));
     ctx.fillStyle = dotColor;
     for (let y = gap; y < height - 10; y += gap) {
       for (let x = gap; x < width - 10; x += gap) {
         ctx.beginPath();
-        ctx.arc(x, y, 1.55, 0, Math.PI * 2);
+        ctx.arc(x, y, dr, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -103,7 +129,7 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
     const headerY = 104;
     const cueX = Math.round(width * 0.28);
     const summaryY = height - 170;
-    const gap = 34;
+    const gap = Math.max(20, Math.min(60, opts?.spacing || 34));
 
     // Header rules
     ctx.strokeStyle = lineMain;
@@ -140,7 +166,7 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
     ctx.fillText('NOTES', cueX + 20, headerY + 24);
     ctx.fillText('SUMMARY', 32, summaryY + 24);
   } else if (templateId === 'checklist') {
-    const gap = 42;
+    const gap = Math.max(26, Math.min(64, opts?.spacing || 42));
     const topMargin = 86;
     ctx.strokeStyle = lineMain;
     ctx.lineWidth = 1.4;
@@ -168,7 +194,7 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
     }
   } else if (templateId === 'music') {
     const lineGap = 10;
-    const staffGap = 62;
+    const staffGap = Math.max(36, Math.min(90, opts?.spacing ? opts.spacing * 1.7 : 62));
     let y = 78;
     ctx.strokeStyle = lineMain;
     ctx.lineWidth = 1;
@@ -203,13 +229,13 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function createTemplateThumbCanvas(templateId, paperColor = '#FFFFFF', w = 120, h = 160) {
+export function createTemplateThumbCanvas(templateId, paperColor = '#FFFFFF', w = 120, h = 160, opts = null) {
   const c = document.createElement('canvas');
   c.width = w * 2;
   c.height = h * 2;
   const ctx = c.getContext('2d');
   ctx.scale((w * 2) / 900, (h * 2) / 1200);
-  drawTemplate(ctx, 900, 1200, templateId, paperColor);
+  drawTemplate(ctx, 900, 1200, templateId, paperColor, opts);
   return c;
 }
 

@@ -3,6 +3,7 @@ import { openDB, seedIfEmpty } from './db.js';
 import { store } from './state.js';
 import { LibraryView } from './ui/library.js';
 import { EditorView } from './ui/editor.js';
+import { syncManager } from './sync/syncManager.js';
 import { showToast } from './utils.js';
 
 const libraryEl = document.getElementById('library-view');
@@ -49,6 +50,13 @@ async function boot() {
     });
 
     await libraryView.refresh();
+    syncManager.init({
+      onDataUpdated: async () => {
+        if (!store.currentNoteId) {
+          await libraryView.refresh();
+        }
+      }
+    });
     registerServiceWorker();
   } catch (err) {
     console.error('SidNotes boot failed:', err);

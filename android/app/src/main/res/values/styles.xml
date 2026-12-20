@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SidNotes" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#3B6EF5</item>
+        <item name="android:navigationBarColor">#F3F5F9</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+

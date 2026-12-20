@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sidnotes-v1';
+const CACHE_VERSION = 'sidnotes-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -31,7 +31,10 @@ const APP_SHELL = [
   './js/ui/mediaLayer.js',
   './js/ui/stickers.js',
   './js/ui/audio.js',
-  './js/ui/modals.js'
+  './js/ui/modals.js',
+  './js/ui/covers.js',
+  './js/ocr/handwriting.js',
+  './js/sync/syncManager.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -54,6 +57,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Same-origin app shell: cache-first with background refresh
   if (url.origin === self.location.origin) {
