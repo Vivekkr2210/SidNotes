@@ -36,10 +36,19 @@ jobs:
 
       - name: Build Windows Installer & Portable EXE
         working-directory: desktop
+        shell: pwsh
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: true
-        run: npm run build:win
+        run: |
+          $log = "build-error.log"
+          npm run build:win *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = (Get-Content $log -Tail 25) -join "%0A"
+            Write-Output "::error title=electron-builder failed::$tail"
+            exit $code
+          }
 
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
