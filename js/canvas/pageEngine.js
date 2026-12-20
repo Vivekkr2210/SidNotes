@@ -720,12 +720,18 @@ export class PageCanvasController {
     if (this.drawSession.mode === 'stroke') {
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
       const pts = this.drawSession.stroke.points;
+      const stab = Math.max(0, Math.min(100, store.inkStabilization ?? 35)) / 100;
+      // Real-time streamline alpha: 0% => 1.0 (instant raw), 100% => 0.14 (ultra-steady glide)
+      const alpha = 1 - stab * 0.84;
       for (const ce of coalesced) {
-        const pt = this.clientToPage(ce.clientX, ce.clientY);
+        const rawPt = this.clientToPage(ce.clientX, ce.clientY);
         const last = pts[pts.length - 1];
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.2) {
+        const minDist = 0.8 + stab * 1.4;
+        if (!last || Math.hypot(rawPt.x - last.x, rawPt.y - last.y) >= minDist) {
           const p = ce.pointerType === 'pen' ? (ce.pressure > 0 ? ce.pressure : 0.45) : 0.52;
-          pts.push({ x: pt.x, y: pt.y, p, t: Date.now() });
+          const sx = last && stab > 0.02 ? last.x + (rawPt.x - last.x) * alpha : rawPt.x;
+          const sy = last && stab > 0.02 ? last.y + (rawPt.y - last.y) * alpha : rawPt.y;
+          pts.push({ x: sx, y: sy, p, t: Date.now() });
         }
       }
       this.scheduleShapeSnap();
@@ -773,7 +779,7 @@ export class PageCanvasController {
 
     if (session.mode === 'stroke') {
       this.onBeforeMutate(this);
-      session.stroke.points = simplifyAndSmooth(session.stroke.points);
+      session.stroke.points = simplifyAndSmooth(session.stroke.points, store.inkStabilization ?? 35);
       this.page.strokes.push(session.stroke);
       this.redrawInk();
       this.redrawLive();

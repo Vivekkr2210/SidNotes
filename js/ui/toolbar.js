@@ -403,6 +403,33 @@ export class FloatingToolbar {
     return row;
   }
 
+  buildStabilizerControl() {
+    const val = store.inkStabilization ?? 35;
+    const labelOf = (v) => (v === 0 ? 'Off (0%)' : v < 30 ? `Light (${v}%)` : v < 60 ? `Smooth (${v}%)` : v < 85 ? `Steady (${v}%)` : `Calligraphy (${v}%)`);
+    const readEl = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: labelOf(val) });
+    const slider = el('input', {
+      class: 'range',
+      type: 'range',
+      min: '0',
+      max: '100',
+      step: '5',
+      value: val,
+      oninput: (e) => {
+        const v = parseInt(e.target.value, 10);
+        store.inkStabilization = v;
+        readEl.textContent = labelOf(v);
+        store.updatePref('inkStabilization', v);
+      }
+    });
+    return el('div', { class: 'field' }, [
+      el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+        el('span', { class: 'field-label', text: 'Ink Stability' }),
+        readEl
+      ]),
+      slider
+    ]);
+  }
+
   openPenPopover(anchor) {
     const p = store.tool.pen;
     const preview = el('canvas', { width: '240', height: '48' });
@@ -465,6 +492,7 @@ export class FloatingToolbar {
           oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); store.saveTool(); }
         })
       ]),
+      this.buildStabilizerControl(),
       swatches,
       wheel
     ]), this.popoverOpts);
@@ -500,6 +528,7 @@ export class FloatingToolbar {
           oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); store.saveTool(); }
         })
       ]),
+      this.buildStabilizerControl(),
       wheel
     ]), this.popoverOpts);
   }
@@ -546,6 +575,7 @@ export class FloatingToolbar {
           oninput: (e) => { h.opacity = parseFloat(e.target.value); opLabel.textContent = `${Math.round(h.opacity * 100)}%`; redraw(); store.saveTool(); }
         })
       ]),
+      this.buildStabilizerControl(),
       el('div', { class: 'swatch-grid' }, store.highlighterFavorites.map((c) => el('button', {
         class: `swatch ${h.color.toLowerCase() === c.toLowerCase() ? 'active' : ''}`,
         style: { background: c },

@@ -31,24 +31,52 @@ function getPencilPattern(ctx, color) {
 
 /**
  * Filter raw pointer samples to reduce micro-jitter while preserving tight handwriting corners.
+ * @param {Array<{x:number,y:number,p:number,t?:number}>} points
+ * @param {number} stabilization 0..100 (0 = raw, 35 = natural, 75+ = silky calligraphy)
  */
-export function simplifyAndSmooth(points) {
+export function simplifyAndSmooth(points, stabilization = 35) {
   if (!points || points.length <= 2) return points || [];
+  const amt = Math.max(0, Math.min(100, stabilization ?? 35)) / 100;
+  if (amt <= 0.02) return points;
+
+  const minStep = 0.6 + amt * 1.4;
+  const blend = 0.1 + amt * 0.42;
   const filtered = [points[0]];
   for (let i = 1; i < points.length; i++) {
     const prev = filtered[filtered.length - 1];
     const curr = points[i];
     const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-    if (dist >= 0.8 || i === points.length - 1) {
+    if (dist >= minStep || i === points.length - 1) {
       filtered.push({
-        x: prev.x * 0.18 + curr.x * 0.82,
-        y: prev.y * 0.18 + curr.y * 0.82,
+        x: prev.x * blend + curr.x * (1 - blend),
+        y: prev.y * blend + curr.y * (1 - blend),
         p: (prev.p ?? 0.5) * 0.28 + (curr.p ?? 0.5) * 0.72,
         t: curr.t
       });
     }
   }
-  return filtered;
+
+  // Extra gentle Laplacian smoothing passes for higher stabilization settings
+  const passes = amt >= 0.75 ? 3 : amt >= 0.45 ? 2 : amt >= 0.18 ? 1 : 0;
+  let result = filtered;
+  for (let pass = 0; pass < passes; pass++) {
+    if (result.length < 3) break;
+    const next = [result[0]];
+    const w = 0.18 + amt * 0.16;
+    for (let i = 1; i < result.length - 1; i++) {
+      const a = result[i - 1];
+      const b = result[i];
+      const c = result[i + 1];
+      next.push({
+        ...b,
+        x: b.x * (1 - 2 * w) + (a.x + c.x) * w,
+        y: b.y * (1 - 2 * w) + (a.y + c.y) * w
+      });
+    }
+    next.push(result[result.length - 1]);
+    result = next;
+  }
+  return result;
 }
 
 function pressureRadius(baseSize, p, style) {

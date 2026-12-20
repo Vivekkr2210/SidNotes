@@ -591,6 +591,31 @@ export function openSettingsModal({ onBackupImported }) {
         ]),
         mkSwitch(store.snapShapes, (on) => store.updatePref('snapShapes', on))
       ]),
+      (() => {
+        const stabVal = el('span', { style: { fontWeight: '700', fontSize: '12.5px', minWidth: '40px', textAlign: 'right' }, text: `${store.inkStabilization ?? 35}%` });
+        return el('div', { class: 'setting-row' }, [
+          el('div', { class: 'setting-meta' }, [
+            el('span', { class: 'setting-label', text: 'Ink Stability (Streamline)' }),
+            el('span', { class: 'setting-desc', text: 'Smooths hand jitter for neater handwriting & curves (0% = raw)' })
+          ]),
+          el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', width: '160px', flexShrink: '0' } }, [
+            el('input', {
+              class: 'range',
+              type: 'range',
+              min: '0',
+              max: '100',
+              step: '5',
+              value: store.inkStabilization ?? 35,
+              oninput: (e) => {
+                const v = parseInt(e.target.value, 10);
+                store.updatePref('inkStabilization', v);
+                stabVal.textContent = `${v}%`;
+              }
+            }),
+            stabVal
+          ])
+        ]);
+      })(),
       el('div', { class: 'setting-row' }, [
         el('div', { class: 'setting-meta' }, [
           el('span', { class: 'setting-label', text: 'Toolbar Placement' }),

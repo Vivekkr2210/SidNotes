@@ -64,6 +64,7 @@ export const store = {
   stylusEraserShortcut: true, // S Pen button / tail tip switches to eraser
   twoFingerUndo: true,       // 2-finger tap to undo
   snapShapes: true,          // hold briefly / quick straight-line hint
+  inkStabilization: 35,      // 0..100 streamline smoothing for steady handwriting
   toolbarPosition: 'bottom', // bottom | top | left | right | floating
   viewMode: 'grid',          // grid | list
   sortBy: 'updatedAt',       // updatedAt | createdAt | title
@@ -95,6 +96,7 @@ export const store = {
     if (typeof prefs.stylusEraserShortcut === 'boolean') this.stylusEraserShortcut = prefs.stylusEraserShortcut;
     if (typeof prefs.twoFingerUndo === 'boolean') this.twoFingerUndo = prefs.twoFingerUndo;
     if (typeof prefs.snapShapes === 'boolean') this.snapShapes = prefs.snapShapes;
+    if (typeof prefs.inkStabilization === 'number') this.inkStabilization = Math.max(0, Math.min(100, prefs.inkStabilization));
     if (prefs.toolbarPosition) this.toolbarPosition = prefs.toolbarPosition;
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
