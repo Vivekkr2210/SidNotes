@@ -152,12 +152,16 @@ export async function getTombstones() {
 // Pages
 export function createPageData(noteId, opts = {}) {
   const infinite = !!opts.infinite;
+  const orientation = opts.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const defaultW = infinite ? 3600 : (orientation === 'landscape' ? 1200 : 900);
+  const defaultH = infinite ? 2800 : (orientation === 'landscape' ? 900 : 1200);
   return {
     id: opts.id || uid('pg'),
     noteId,
     infinite,
-    width: opts.width || (infinite ? 3600 : 900),
-    height: opts.height || (infinite ? 2800 : 1200),
+    orientation,
+    width: opts.width || defaultW,
+    height: opts.height || defaultH,
     template: opts.template || (infinite ? 'dotted' : 'lined'),
     templateOptions: opts.templateOptions || null,
     paperColor: opts.paperColor || '#FFFFFF',

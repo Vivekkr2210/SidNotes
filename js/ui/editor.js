@@ -568,8 +568,9 @@ export class EditorView {
     const refPage = this.pages[afterIdx] || this.currentPage;
     const template = tplOpts?.template || refPage?.template || this.note.defaultTemplate || 'lined';
     const paperColor = tplOpts?.paperColor || refPage?.paperColor || this.note.defaultPaperColor || '#FFFFFF';
+    const orientation = tplOpts?.orientation || refPage?.orientation || (refPage && refPage.width > refPage.height ? 'landscape' : 'portrait') || this.note.defaultOrientation || 'portrait';
     const templateOptions = tplOpts?.templateOptions || refPage?.templateOptions || null;
-    const newPage = createPageData(this.note.id, { template, paperColor, templateOptions });
+    const newPage = createPageData(this.note.id, { template, paperColor, orientation, templateOptions });
     const insertAt = Math.max(0, Math.min(this.pages.length, afterIdx + 1));
 
     this.pages.splice(insertAt, 0, newPage);
@@ -797,15 +798,26 @@ export class EditorView {
         onclick: () => {
           closePopover();
           openTemplateModal({
-            title: 'Customize Page Template',
+            title: 'Template & Orientation',
             currentTemplate: page?.template,
             currentPaperColor: page?.paperColor,
             currentOptions: page?.templateOptions,
-            onApply: async ({ template, paperColor, templateOptions }) => {
+            currentOrientation: page?.width > page?.height ? 'landscape' : 'portrait',
+            onApply: async ({ template, paperColor, orientation, templateOptions }) => {
               page.template = template;
               page.paperColor = paperColor;
               page.templateOptions = templateOptions;
-              if (page.pdfBgId) {
+              if (orientation && !page.infinite) {
+                const wantLand = orientation === 'landscape';
+                const isLand = page.width > page.height;
+                page.orientation = orientation;
+                if (wantLand !== isLand) {
+                  const tmp = page.width;
+                  page.width = page.height;
+                  page.height = tmp;
+                }
+              }
+              if (page.pdfBgId && template !== 'blank') {
                 const ok = await confirmDialog({
                   title: 'Replace PDF Background?',
                   message: 'Applying a paper template will replace the PDF background on this page.',
@@ -814,12 +826,29 @@ export class EditorView {
                 if (!ok) return;
                 page.pdfBgId = null;
               }
-              await ctrl.refreshBackground();
+              await ctrl.renderAll();
+              this.fitToWidth();
               this.markDirty(page);
             }
           });
         }
-      }, [icon('sliders', 16), 'Template & Line Settings']),
+      }, [icon('sliders', 16), 'Template & Orientation']),
+      el('button', {
+        class: 'menu-item',
+        onclick: async () => {
+          closePopover();
+          if (!page || page.infinite) return;
+          const isLand = page.width > page.height;
+          page.orientation = isLand ? 'portrait' : 'landscape';
+          const tmp = page.width;
+          page.width = page.height;
+          page.height = tmp;
+          await ctrl.renderAll();
+          this.fitToWidth();
+          this.markDirty(page);
+          showToast(`Switched page to ${page.orientation}`, 'info', 1300);
+        }
+      }, [icon('layout', 16), (page && page.width > page.height) ? 'Rotate to Portrait' : 'Rotate to Landscape']),
       el('button', {
         class: 'menu-item',
         onclick: () => { closePopover(); this.convertHandwriting(false); }

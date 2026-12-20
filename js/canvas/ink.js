@@ -65,6 +65,21 @@ function pressureRadius(baseSize, p, style) {
   return baseSize * (0.28 + 0.62 * cp);
 }
 
+export const LINE_TYPES = [
+  { id: 'solid', label: 'Solid' },
+  { id: 'dashed', label: 'Dashed' },
+  { id: 'dotted', label: 'Dotted' },
+  { id: 'dashdot', label: 'Dash-Dot' }
+];
+
+export function getLineDashPattern(lineType, size = 4) {
+  const s = Math.max(2, size);
+  if (lineType === 'dashed') return [s * 3.4, s * 2.2];
+  if (lineType === 'dotted') return [Math.max(0.5, s * 0.12), s * 2.0];
+  if (lineType === 'dashdot') return [s * 3.2, s * 1.8, Math.max(0.5, s * 0.12), s * 1.8];
+  return [];
+}
+
 /**
  * Draw a single stroke object onto ctx in page coordinates.
  */
@@ -75,17 +90,20 @@ export function drawStroke(ctx, stroke) {
   ctx.save();
   const tool = stroke.tool || 'pen';
   const style = stroke.style || 'fountain';
+  const lineType = stroke.lineType || 'solid';
   const color = stroke.color || '#111827';
   const size = Math.max(0.8, stroke.size || 4);
   const opacity = stroke.opacity ?? 1;
+  const dash = getLineDashPattern(lineType, size);
 
   if (tool === 'highlighter') {
     ctx.globalCompositeOperation = 'multiply';
     ctx.globalAlpha = opacity ?? 0.42;
     ctx.strokeStyle = color;
     ctx.lineWidth = size;
-    ctx.lineCap = 'butt';
+    ctx.lineCap = lineType === 'dotted' ? 'round' : 'butt';
     ctx.lineJoin = 'round';
+    if (dash.length) ctx.setLineDash(dash);
     drawSmoothCenterline(ctx, pts, true);
     ctx.restore();
     return;
@@ -95,6 +113,16 @@ export function drawStroke(ctx, stroke) {
     ctx.globalAlpha = opacity ?? 0.85;
     const pat = getPencilPattern(ctx, color);
     const strokeStyle = pat || color;
+    if (dash.length) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = size;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(dash);
+      drawSmoothCenterline(ctx, pts, false);
+      ctx.restore();
+      return;
+    }
     if (pts.length === 1) {
       ctx.fillStyle = strokeStyle;
       ctx.beginPath();
@@ -116,7 +144,14 @@ export function drawStroke(ctx, stroke) {
 
   // Pen tools
   ctx.globalAlpha = opacity;
-  if (style === 'calligraphy') {
+  if (dash.length) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.setLineDash(dash);
+    drawSmoothCenterline(ctx, pts, false);
+  } else if (style === 'calligraphy') {
     drawCalligraphyStroke(ctx, pts, size, color);
   } else if (style === 'ballpoint') {
     ctx.strokeStyle = color;
@@ -285,7 +320,7 @@ function drawCalligraphyStroke(ctx, pts, size, color) {
   }
 }
 
-export function renderPreviewStroke(canvas, tool, style, color, size, opacity = 1) {
+export function renderPreviewStroke(canvas, tool, style, color, size, opacity = 1, lineType = 'solid') {
   const ctx = canvas.getContext('2d');
   const w = canvas.width;
   const h = canvas.height;
@@ -298,6 +333,6 @@ export function renderPreviewStroke(canvas, tool, style, color, size, opacity = 
     const p = 0.2 + 0.75 * Math.sin(t * Math.PI);
     pts.push({ x, y, p });
   }
-  drawStroke(ctx, { tool, style, color, size: size * 1.4, opacity, points: pts });
+  drawStroke(ctx, { tool, style, lineType, color, size: size * 1.4, opacity, points: pts });
 }
 

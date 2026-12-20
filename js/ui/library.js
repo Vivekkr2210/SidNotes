@@ -755,9 +755,9 @@ export class LibraryView {
     const defaultFolder = store.activeFilter.type === 'folder' ? store.activeFilter.id : null;
     openNewNoteModal({
       defaultFolderId: defaultFolder,
-      onCreate: async ({ title, folderId, template, paperColor, infinite, cover }) => {
+      onCreate: async ({ title, folderId, template, paperColor, infinite, orientation, cover }) => {
         const noteId = uid('note');
-        const page = createPageData(noteId, { template, paperColor, infinite: !!infinite });
+        const page = createPageData(noteId, { template, paperColor, infinite: !!infinite, orientation: orientation || 'portrait' });
         const thumb = infinite ? null : await generateThumbnailDataUrl(page);
         const now = Date.now();
         const note = {
@@ -765,6 +765,7 @@ export class LibraryView {
           title,
           folderId,
           mode: infinite ? 'infinite' : 'pages',
+          defaultOrientation: orientation || 'portrait',
           cover: cover || null,
           tags: infinite ? ['infinite'] : [],
           pinned: false,

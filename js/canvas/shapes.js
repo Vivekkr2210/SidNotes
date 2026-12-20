@@ -1,5 +1,7 @@
 // Geometric shape rendering & freehand shape snapping for SidNotes
 
+import { getLineDashPattern } from './ink.js';
+
 export const SHAPE_LIST = [
   { id: 'line', name: 'Line', icon: 'line' },
   { id: 'arrow', name: 'Arrow', icon: 'arrow' },
@@ -13,7 +15,7 @@ export const SHAPE_LIST = [
 ];
 
 export function drawShape(ctx, sh) {
-  const { shape, x1, y1, x2, y2, color = '#3B6EF5', size = 3, fill = 'none', opacity = 1 } = sh;
+  const { shape, x1, y1, x2, y2, color = '#3B6EF5', size = 3, fill = 'none', opacity = 1, lineType = 'solid' } = sh;
   const left = Math.min(x1, x2);
   const top = Math.min(y1, y2);
   const w = Math.abs(x2 - x1);
@@ -27,6 +29,8 @@ export function drawShape(ctx, sh) {
   ctx.lineWidth = Math.max(1, size);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  const dash = getLineDashPattern(lineType, size);
+  if (dash.length) ctx.setLineDash(dash);
   const hasFill = fill && fill !== 'none' && fill !== 'transparent';
   if (hasFill) ctx.fillStyle = fill;
 
@@ -96,12 +100,15 @@ export function drawShape(ctx, sh) {
 function drawArrowHead(ctx, fx, fy, tx, ty, size) {
   const angle = Math.atan2(ty - fy, tx - fx);
   const headLen = Math.max(12, size * 4.2);
+  ctx.save();
+  ctx.setLineDash([]);
   ctx.beginPath();
   ctx.moveTo(tx, ty);
   ctx.lineTo(tx - headLen * Math.cos(angle - Math.PI / 6), ty - headLen * Math.sin(angle - Math.PI / 6));
   ctx.moveTo(tx, ty);
   ctx.lineTo(tx - headLen * Math.cos(angle + Math.PI / 6), ty - headLen * Math.sin(angle + Math.PI / 6));
   ctx.stroke();
+  ctx.restore();
 }
 
 /**

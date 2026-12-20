@@ -186,3 +186,4 @@ export function createColorWheel({ value = '#3B6EF5', size = 156, onChange }) {
     ])
   ]);
 }
+

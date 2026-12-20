@@ -529,6 +529,7 @@ export class PageCanvasController {
         shape: {
           id: uid('sh'),
           shape: store.tool.shape.kind,
+          lineType: store.tool.shape.lineType || 'solid',
           x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y,
           color: store.tool.shape.color,
           size: store.tool.shape.size,
@@ -549,6 +550,7 @@ export class PageCanvasController {
         id: uid('st'),
         tool: activeTool,
         style: activeTool === 'pen' ? cfg.style : activeTool === 'highlighter' ? 'chisel' : 'pencil',
+        lineType: cfg.lineType || 'solid',
         color: cfg.color,
         size: cfg.size,
         opacity: cfg.opacity,
@@ -754,3 +756,4 @@ export class PageCanvasController {
     }
   }
 }
+

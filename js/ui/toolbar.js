@@ -3,7 +3,7 @@
 import { el } from '../utils.js';
 import { icon } from '../icons.js';
 import { store } from '../state.js';
-import { renderPreviewStroke } from '../canvas/ink.js';
+import { renderPreviewStroke, LINE_TYPES } from '../canvas/ink.js';
 import { SHAPE_LIST } from '../canvas/shapes.js';
 import { STICKER_PACKS } from './stickers.js';
 import { createColorWheel } from './colorWheel.js';
@@ -308,10 +308,39 @@ export class FloatingToolbar {
     ]), this.popoverOpts);
   }
 
+  buildLineTypePicker(targetCfg, onChange) {
+    const row = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' } });
+    const render = () => {
+      row.innerHTML = '';
+      for (const lt of LINE_TYPES) {
+        const dashSvg = lt.id === 'dashed' ? 'stroke-dasharray="6 4"'
+          : lt.id === 'dotted' ? 'stroke-dasharray="1 4.5" stroke-linecap="round"'
+            : lt.id === 'dashdot' ? 'stroke-dasharray="6 3.5 1 3.5" stroke-linecap="round"'
+              : '';
+        row.appendChild(el('button', {
+          class: `pen-style-btn ${(targetCfg.lineType || 'solid') === lt.id ? 'active' : ''}`,
+          title: lt.label,
+          style: { padding: '7px 4px', justifyContent: 'center', fontSize: '10.5px', flexDirection: 'column', gap: '3px' },
+          onclick: () => {
+            targetCfg.lineType = lt.id;
+            store.saveTool();
+            render();
+            onChange?.();
+          }
+        }, [
+          el('span', { html: `<svg width="34" height="8" viewBox="0 0 34 8"><line x1="2" y1="4" x2="32" y2="4" stroke="currentColor" stroke-width="2.4" ${dashSvg}/></svg>` }),
+          el('span', { text: lt.label })
+        ]));
+      }
+    };
+    render();
+    return row;
+  }
+
   openPenPopover(anchor) {
     const p = store.tool.pen;
     const preview = el('canvas', { width: '240', height: '48' });
-    const redraw = () => renderPreviewStroke(preview, 'pen', p.style, p.color, p.size, p.opacity);
+    const redraw = () => renderPreviewStroke(preview, 'pen', p.style, p.color, p.size, p.opacity, p.lineType || 'solid');
     redraw();
 
     const styleGrid = el('div', { class: 'pen-style-grid' });
@@ -332,6 +361,7 @@ export class FloatingToolbar {
     };
     renderStyles();
 
+    const lineTypeRow = this.buildLineTypePicker(p, redraw);
     const sizeLabel = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${p.size}px` });
     const swatches = el('div', { class: 'swatch-grid' });
     const renderSwatches = () => {
@@ -352,9 +382,13 @@ export class FloatingToolbar {
       onChange: (hex) => { p.color = hex; store.saveTool(); renderSwatches(); redraw(); this.render(); }
     });
 
-    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '252px' } }, [
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '264px' } }, [
       el('div', { class: 'stroke-preview-box' }, preview),
       styleGrid,
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Line Type' }),
+        lineTypeRow
+      ]),
       el('div', { class: 'field' }, [
         el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
           el('span', { class: 'field-label', text: 'Thickness' }),
@@ -373,9 +407,10 @@ export class FloatingToolbar {
   openPencilPopover(anchor) {
     const p = store.tool.pencil;
     const preview = el('canvas', { width: '240', height: '48' });
-    const redraw = () => renderPreviewStroke(preview, 'pencil', 'pencil', p.color, p.size, p.opacity);
+    const redraw = () => renderPreviewStroke(preview, 'pencil', 'pencil', p.color, p.size, p.opacity, p.lineType || 'solid');
     redraw();
 
+    const lineTypeRow = this.buildLineTypePicker(p, redraw);
     const sizeLabel = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${p.size}px` });
     const wheel = createColorWheel({
       value: p.color,
@@ -383,8 +418,12 @@ export class FloatingToolbar {
       onChange: (hex) => { p.color = hex; store.saveTool(); redraw(); this.render(); }
     });
 
-    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '242px' } }, [
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '258px' } }, [
       el('div', { class: 'stroke-preview-box' }, preview),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Line Type' }),
+        lineTypeRow
+      ]),
       el('div', { class: 'field' }, [
         el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
           el('span', { class: 'field-label', text: 'Lead Size' }),
@@ -402,9 +441,10 @@ export class FloatingToolbar {
   openHighlighterPopover(anchor) {
     const h = store.tool.highlighter;
     const preview = el('canvas', { width: '240', height: '48' });
-    const redraw = () => renderPreviewStroke(preview, 'highlighter', 'chisel', h.color, h.size * 0.65, h.opacity);
+    const redraw = () => renderPreviewStroke(preview, 'highlighter', 'chisel', h.color, h.size * 0.65, h.opacity, h.lineType || 'solid');
     redraw();
 
+    const lineTypeRow = this.buildLineTypePicker(h, redraw);
     const sizeLabel = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${h.size}px` });
     const opLabel = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${Math.round(h.opacity * 100)}%` });
 
@@ -414,8 +454,12 @@ export class FloatingToolbar {
       onChange: (hex) => { h.color = hex; store.saveTool(); redraw(); this.render(); }
     });
 
-    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '248px' } }, [
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '264px' } }, [
       el('div', { class: 'stroke-preview-box' }, preview),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Line Type' }),
+        lineTypeRow
+      ]),
       el('div', { class: 'field' }, [
         el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
           el('span', { class: 'field-label', text: 'Width' }),
@@ -498,14 +542,19 @@ export class FloatingToolbar {
       store.saveTool();
     });
 
+    const lineTypeRow = this.buildLineTypePicker(sh);
     const wheel = createColorWheel({
       value: sh.color,
       size: 132,
       onChange: (hex) => { sh.color = hex; store.saveTool(); this.render(); }
     });
 
-    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '228px' } }, [
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '256px' } }, [
       grid,
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Line Type' }),
+        lineTypeRow
+      ]),
       el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, [
         el('span', { class: 'field-label', text: 'Soft Tint Fill' }),
         fillBtn

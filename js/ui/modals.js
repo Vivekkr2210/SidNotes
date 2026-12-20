@@ -132,6 +132,7 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
   let selectedPaper = '#FFFFFF';
   let selectedFolder = defaultFolderId;
   let noteMode = 'pages'; // 'pages' | 'infinite'
+  let orientation = 'portrait'; // 'portrait' | 'landscape'
   let coverPreset = ''; // '' = live thumbnail
 
   const titleInput = el('input', {
@@ -161,6 +162,23 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
     }
   };
   renderMode();
+
+  const orientRow = el('div', { style: { display: 'flex', gap: '8px' } });
+  const renderOrient = () => {
+    orientRow.innerHTML = '';
+    for (const o of [
+      { id: 'portrait', label: 'Portrait (Vertical)' },
+      { id: 'landscape', label: 'Landscape (Wide)' }
+    ]) {
+      orientRow.appendChild(el('button', {
+        class: `chip ${orientation === o.id ? 'active' : ''}`,
+        style: { height: '34px', padding: '0 13px', fontSize: '12.5px' },
+        text: o.label,
+        onclick: () => { orientation = o.id; renderOrient(); }
+      }));
+    }
+  };
+  renderOrient();
 
   const coverRow = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '7px', alignItems: 'center' } });
   const coverSwatches = [
@@ -251,6 +269,10 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
         modeRow
       ]),
       el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Page Orientation' }),
+        orientRow
+      ]),
+      el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Notebook Cover (optional)' }),
         coverRow
       ]),
@@ -276,6 +298,7 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
             template: selectedTemplate,
             paperColor: selectedPaper,
             infinite: noteMode === 'infinite',
+            orientation,
             cover: coverPreset ? { enabled: true, preset: coverPreset, pattern: 'spine', label: title, subtitle: '', emoji: noteMode === 'infinite' ? '∞' : '📓' } : null
           });
         }
@@ -286,10 +309,41 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
   setTimeout(() => titleInput.focus(), 60);
 }
 
-export function openTemplateModal({ currentTemplate, currentPaperColor, currentOptions = null, title = 'Page Template & Customization', onApply }) {
+export function openTemplateModal({ currentTemplate, currentPaperColor, currentOptions = null, currentOrientation = 'portrait', title = 'Page Template & Orientation', onApply }) {
   let selectedTemplate = currentTemplate || 'lined';
   let selectedPaper = currentPaperColor || '#FFFFFF';
+  let selectedOrientation = currentOrientation === 'landscape' ? 'landscape' : 'portrait';
   const tplOpts = { ...DEFAULT_TEMPLATE_OPTIONS, ...(currentOptions || {}) };
+
+  const orientRow = el('div', { style: { display: 'flex', gap: '8px' } });
+  const renderOrient = () => {
+    orientRow.innerHTML = '';
+    for (const o of [
+      { id: 'portrait', label: 'Portrait (900×1200)' },
+      { id: 'landscape', label: 'Landscape (1200×900)' }
+    ]) {
+      orientRow.appendChild(el('button', {
+        class: `chip ${selectedOrientation === o.id ? 'active' : ''}`,
+        style: { height: '32px', padding: '0 13px', fontSize: '12.5px' },
+        text: o.label,
+        onclick: () => { selectedOrientation = o.id; renderOrient(); }
+      }));
+    }
+  };
+  renderOrient();
+
+  const lineStyleRow = el('div', { style: { display: 'flex', gap: '6px' } });
+  const renderLineStyle = () => {
+    lineStyleRow.innerHTML = '';
+    for (const ls of [{ id: 'solid', label: 'Solid' }, { id: 'dashed', label: 'Dashed' }, { id: 'dotted', label: 'Dotted' }]) {
+      lineStyleRow.appendChild(el('button', {
+        class: `chip ${(tplOpts.lineStyle || 'solid') === ls.id ? 'active' : ''}`,
+        text: ls.label,
+        onclick: () => { tplOpts.lineStyle = ls.id; renderLineStyle(); renderGrid(); }
+      }));
+    }
+  };
+  renderLineStyle();
 
   const gridEl = el('div', { class: 'template-grid' });
   const renderGrid = () => {
@@ -366,10 +420,14 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, currentO
         oninput: (e) => { tplOpts.dotSize = parseFloat(e.target.value); dotVal.textContent = `${tplOpts.dotSize}px`; renderGrid(); }
       })
     ]),
-    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
-      el('span', { class: 'field-label', text: 'Margin Line (Ruled)' }),
-      marginSwitch
-    ]),
+      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
+        el('span', { class: 'field-label', text: 'Template Line Style' }),
+        lineStyleRow
+      ]),
+      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
+        el('span', { class: 'field-label', text: 'Margin Line (Ruled)' }),
+        marginSwitch
+      ]),
     el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
       el('span', { class: 'field-label', text: 'Custom Line Color' }),
       el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
@@ -391,6 +449,10 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, currentO
     size: 'wide',
     body: [
       el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Page Orientation' }),
+        orientRow
+      ]),
+      el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Paper Color' }),
         colorRow
       ]),
@@ -410,7 +472,7 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, currentO
         text: 'Apply',
         onclick: () => {
           modal.close();
-          onApply?.({ template: selectedTemplate, paperColor: selectedPaper, templateOptions: { ...tplOpts } });
+          onApply?.({ template: selectedTemplate, paperColor: selectedPaper, orientation: selectedOrientation, templateOptions: { ...tplOpts } });
         }
       })
     ]

@@ -31,6 +31,7 @@ export const DEFAULT_TEMPLATE_OPTIONS = {
   showMargin: true,   // red left margin line on ruled paper
   lineOpacity: 0.24,  // 0.08..0.65
   lineColor: null,    // optional hex override
+  lineStyle: 'solid', // solid | dashed | dotted
   dotSize: 1.6        // 1.0..3.5
 };
 
@@ -60,6 +61,9 @@ export function drawTemplate(ctx, width, height, templateId = 'blank', paperColo
   const dotColor = rgba(Math.min(0.85, op * 1.45));
 
   ctx.lineWidth = 1;
+  if (o.lineStyle === 'dashed') ctx.setLineDash([7, 5]);
+  else if (o.lineStyle === 'dotted') ctx.setLineDash([1.5, 4.5]);
+  else ctx.setLineDash([]);
 
   if (templateId === 'lined' || templateId === 'wide' || templateId === 'narrow') {
     const defaultGap = templateId === 'wide' ? 46 : templateId === 'narrow' ? 28 : 36;

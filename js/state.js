@@ -17,16 +17,19 @@ export const defaultToolState = {
   activeTool: 'pen', // pen | pencil | highlighter | eraser | lasso | shape | text | hand
   pen: {
     style: 'fountain', // fountain | ballpoint | brush | calligraphy
+    lineType: 'solid', // solid | dashed | dotted | dashdot
     color: '#111827',
     size: 4,
     opacity: 1
   },
   pencil: {
+    lineType: 'solid',
     color: '#334155',
     size: 5,
     opacity: 0.85
   },
   highlighter: {
+    lineType: 'solid',
     color: '#FDE047',
     size: 24,
     opacity: 0.42
@@ -37,6 +40,7 @@ export const defaultToolState = {
   },
   shape: {
     kind: 'rect', // line | arrow | darrow | rect | roundRect | circle | triangle | diamond | star
+    lineType: 'solid',
     color: '#3B6EF5',
     size: 3.5,
     filled: false
