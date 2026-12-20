@@ -1,0 +1,248 @@
+// Layered canvas renderer & offscreen compositor for SidNotes
+import { drawTemplate } from './templates.js';
+import { drawStroke } from './ink.js';
+import { drawShape } from './shapes.js';
+import { getAsset } from '../db.js';
+
+const imageCache = new Map(); // assetId -> { url, img }
+
+export function clearImageCache() {
+  for (const entry of imageCache.values()) {
+    if (entry.url && entry.url.startsWith('blob:')) URL.revokeObjectURL(entry.url);
+  }
+  imageCache.clear();
+}
+
+export async function loadAssetImage(assetId) {
+  if (!assetId) return null;
+  if (imageCache.has(assetId)) return imageCache.get(assetId).img;
+  const asset = await getAsset(assetId);
+  if (!asset || !asset.blob) return null;
+  const url = URL.createObjectURL(asset.blob);
+  const img = await new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = reject;
+    im.src = url;
+  }).catch(() => null);
+  if (!img) {
+    URL.revokeObjectURL(url);
+    return null;
+  }
+  imageCache.set(assetId, { url, img });
+  return img;
+}
+
+export function getAssetObjectUrl(assetId) {
+  return imageCache.get(assetId)?.url || null;
+}
+
+export function sizeCanvasDpr(canvas, logicalW, logicalH, dpr) {
+  const targetW = Math.max(1, Math.round(logicalW * dpr));
+  const targetH = Math.max(1, Math.round(logicalH * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+}
+
+export async function renderBackgroundLayer(canvas, page, dpr = 1) {
+  const ctx = sizeCanvasDpr(canvas, page.width, page.height, dpr);
+  if (page.pdfBgId) {
+    const img = await loadAssetImage(page.pdfBgId);
+    if (img) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, page.width, page.height);
+      ctx.drawImage(img, 0, 0, page.width, page.height);
+      return;
+    }
+  }
+  drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+}
+
+export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
+  const ctx = sizeCanvasDpr(canvas, page.width, page.height, dpr);
+  ctx.clearRect(0, 0, page.width, page.height);
+
+  // Render highlighters first so ink stays crisp on top
+  const strokes = page.strokes || [];
+  for (const s of strokes) {
+    if (hiddenIds && hiddenIds.has(s.id)) continue;
+    if (s.tool === 'highlighter') drawStroke(ctx, s);
+  }
+  for (const s of strokes) {
+    if (hiddenIds && hiddenIds.has(s.id)) continue;
+    if (s.tool !== 'highlighter') drawStroke(ctx, s);
+  }
+
+  // Render geometric shapes
+  for (const sh of page.shapes || []) {
+    if (hiddenIds && hiddenIds.has(sh.id)) continue;
+    drawShape(ctx, sh);
+  }
+}
+
+/**
+ * Full-page offscreen composite (used for note thumbnails, PNG export, PDF export).
+ */
+export async function renderPageToCanvas(page, scale = 1, options = {}) {
+  const includeBg = options.includeBg !== false;
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(page.width * scale));
+  out.height = Math.max(1, Math.round(page.height * scale));
+  const ctx = out.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+  // 1. Background (template or PDF page)
+  if (includeBg) {
+    if (page.pdfBgId) {
+      const bgImg = await loadAssetImage(page.pdfBgId);
+      if (bgImg) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, page.width, page.height);
+        ctx.drawImage(bgImg, 0, 0, page.width, page.height);
+      } else {
+        drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+      }
+    } else {
+      drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF');
+    }
+  }
+
+  // 2. Highlighters first (multiply against bg)
+  const strokes = page.strokes || [];
+  for (const s of strokes) {
+    if (s.tool === 'highlighter') drawStroke(ctx, s);
+  }
+
+  // 3. Images & stickers behind ink? Usually rich items draw cleanly above bg
+  for (const item of page.items || []) {
+    if (item.type === 'image' && item.assetId) {
+      const img = await loadAssetImage(item.assetId);
+      if (img) ctx.drawImage(img, item.x, item.y, item.w, item.h);
+    } else if (item.type === 'sticker' && item.svg) {
+      const img = await svgStringToImage(item.svg);
+      if (img) ctx.drawImage(img, item.x, item.y, item.w, item.h);
+    } else if (item.type === 'text') {
+      drawTextItem(ctx, item);
+    }
+  }
+
+  // 4. Pen & pencil strokes
+  for (const s of strokes) {
+    if (s.tool !== 'highlighter') drawStroke(ctx, s);
+  }
+
+  // 5. Shapes
+  for (const sh of page.shapes || []) {
+    drawShape(ctx, sh);
+  }
+
+  return out;
+}
+
+function drawTextItem(ctx, item) {
+  ctx.save();
+  if (item.bgColor && item.bgColor !== 'transparent') {
+    ctx.fillStyle = item.bgColor;
+    ctx.beginPath();
+    roundRect(ctx, item.x, item.y, item.w, item.h, 6);
+    ctx.fill();
+  }
+  const fontSize = item.fontSize || 18;
+  const weight = item.bold ? '700' : '400';
+  const style = item.italic ? 'italic' : 'normal';
+  const familyMap = {
+    sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    serif: 'Georgia, "Times New Roman", serif',
+    mono: '"SF Mono", Menlo, Consolas, monospace',
+    hand: '"Segoe Print", "Bradley Hand", "Chalkboard SE", cursive'
+  };
+  const family = familyMap[item.fontFamily] || familyMap.sans;
+  ctx.font = `${style} ${weight} ${fontSize}px ${family}`;
+  ctx.fillStyle = item.color || '#111827';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = item.align || 'left';
+
+  const padX = 8;
+  const padY = 6;
+  const maxW = Math.max(20, item.w - padX * 2);
+  const lineH = fontSize * 1.4;
+  const paragraphs = String(item.text || '').split('\n');
+  let y = item.y + padY;
+
+  const anchorX = item.align === 'center' ? item.x + item.w / 2 : item.align === 'right' ? item.x + item.w - padX : item.x + padX;
+
+  for (const para of paragraphs) {
+    const words = para.split(' ');
+    let line = '';
+    for (let i = 0; i < words.length; i++) {
+      const test = line ? `${line} ${words[i]}` : words[i];
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, anchorX, y);
+        if (item.underline) drawUnderline(ctx, line, anchorX, y + fontSize + 1, item.align);
+        line = words[i];
+        y += lineH;
+      } else {
+        line = test;
+      }
+    }
+    ctx.fillText(line, anchorX, y);
+    if (item.underline && line) drawUnderline(ctx, line, anchorX, y + fontSize + 1, item.align);
+    y += lineH;
+  }
+
+  ctx.restore();
+}
+
+function drawUnderline(ctx, text, anchorX, y, align) {
+  const w = ctx.measureText(text).width;
+  let x = anchorX;
+  if (align === 'center') x = anchorX - w / 2;
+  else if (align === 'right') x = anchorX - w;
+  ctx.beginPath();
+  ctx.lineWidth = Math.max(1, ctx.measureText('M').width * 0.08);
+  ctx.strokeStyle = ctx.fillStyle;
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.stroke();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function svgStringToImage(svg) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+export async function generateThumbnailDataUrl(page) {
+  const canvas = await renderPageToCanvas(page, 0.28, { includeBg: true });
+  try {
+    return canvas.toDataURL('image/jpeg', 0.72);
+  } catch {
+    return null;
+  }
+}
+

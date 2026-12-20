@@ -1,0 +1,123 @@
+// Lightweight reactive state & event emitter for SidNotes
+import { getAllPrefs, setPref } from './db.js';
+
+export const DEFAULT_COLOR_PALETTE = [
+  '#111827', '#3B6EF5', '#DC2626', '#16A34A', '#D97706', '#7C3AED', '#0D9488', '#EC4899', '#64748B', '#FFFFFF'
+];
+
+export const DEFAULT_HIGHLIGHT_PALETTE = [
+  '#FDE047', '#86EFAC', '#93C5FD', '#F9A8D4', '#FDBA74', '#C4B5FD'
+];
+
+export const FOLDER_COLORS = [
+  '#3B6EF5', '#8B5CF6', '#0D9488', '#16A34A', '#D97706', '#DC2626', '#EC4899', '#64748B'
+];
+
+export const defaultToolState = {
+  activeTool: 'pen', // pen | pencil | highlighter | eraser | lasso | shape | text | hand
+  pen: {
+    style: 'fountain', // fountain | ballpoint | brush | calligraphy
+    color: '#111827',
+    size: 4,
+    opacity: 1
+  },
+  pencil: {
+    color: '#334155',
+    size: 5,
+    opacity: 0.85
+  },
+  highlighter: {
+    color: '#FDE047',
+    size: 24,
+    opacity: 0.42
+  },
+  eraser: {
+    mode: 'stroke', // stroke | area
+    size: 24
+  },
+  shape: {
+    kind: 'rect', // line | arrow | darrow | rect | roundRect | circle | triangle | diamond | star
+    color: '#3B6EF5',
+    size: 3.5,
+    filled: false
+  }
+};
+
+const listeners = new Map();
+
+export const store = {
+  theme: 'light',
+  palmRejection: true,       // true = pen draws, finger pans/zooms
+  stylusEraserShortcut: true, // S Pen button / tail tip switches to eraser
+  twoFingerUndo: true,       // 2-finger tap to undo
+  snapShapes: true,          // hold briefly / quick straight-line hint
+  viewMode: 'grid',          // grid | list
+  sortBy: 'updatedAt',       // updatedAt | createdAt | title
+  sidebarCollapsed: window.innerWidth <= 820,
+  activeFilter: { type: 'all', id: null }, // all | pinned | pdf | audio | trash | folder | tag
+  searchQuery: '',
+  folders: [],
+  notes: [],
+  currentNoteId: null,
+  tool: structuredClone(defaultToolState),
+  colorFavorites: [...DEFAULT_COLOR_PALETTE],
+  highlighterFavorites: [...DEFAULT_HIGHLIGHT_PALETTE],
+
+  on(event, fn) {
+    if (!listeners.has(event)) listeners.set(event, new Set());
+    listeners.get(event).add(fn);
+    return () => listeners.get(event)?.delete(fn);
+  },
+  emit(event, payload) {
+    listeners.get(event)?.forEach((fn) => fn(payload));
+  },
+
+  async loadPrefs() {
+    const prefs = await getAllPrefs();
+    if (prefs.theme) this.theme = prefs.theme;
+    else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) this.theme = 'dark';
+    if (typeof prefs.palmRejection === 'boolean') this.palmRejection = prefs.palmRejection;
+    if (typeof prefs.stylusEraserShortcut === 'boolean') this.stylusEraserShortcut = prefs.stylusEraserShortcut;
+    if (typeof prefs.twoFingerUndo === 'boolean') this.twoFingerUndo = prefs.twoFingerUndo;
+    if (typeof prefs.snapShapes === 'boolean') this.snapShapes = prefs.snapShapes;
+    if (prefs.viewMode) this.viewMode = prefs.viewMode;
+    if (prefs.sortBy) this.sortBy = prefs.sortBy;
+    if (prefs.tool) {
+      this.tool = {
+        ...structuredClone(defaultToolState),
+        ...prefs.tool,
+        pen: { ...defaultToolState.pen, ...(prefs.tool.pen || {}) },
+        pencil: { ...defaultToolState.pencil, ...(prefs.tool.pencil || {}) },
+        highlighter: { ...defaultToolState.highlighter, ...(prefs.tool.highlighter || {}) },
+        eraser: { ...defaultToolState.eraser, ...(prefs.tool.eraser || {}) },
+        shape: { ...defaultToolState.shape, ...(prefs.tool.shape || {}) }
+      };
+    }
+    this.applyTheme();
+  },
+
+  applyTheme() {
+    document.documentElement.setAttribute('data-theme', this.theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', this.theme === 'dark' ? '#141821' : '#3B6EF5');
+  },
+
+  async setTheme(theme) {
+    this.theme = theme;
+    this.applyTheme();
+    await setPref('theme', theme);
+    this.emit('theme', theme);
+  },
+
+  async updatePref(key, value) {
+    this[key] = value;
+    await setPref(key, value);
+    this.emit('pref', { key, value });
+  },
+
+  async saveTool() {
+    await setPref('tool', this.tool);
+    this.emit('tool', this.tool);
+  }
+};
+
