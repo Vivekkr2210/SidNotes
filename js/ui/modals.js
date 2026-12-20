@@ -529,6 +529,22 @@ export function openSettingsModal({ onBackupImported }) {
         ]),
         mkSwitch(store.snapShapes, (on) => store.updatePref('snapShapes', on))
       ]),
+      el('div', { class: 'setting-row' }, [
+        el('div', { class: 'setting-meta' }, [
+          el('span', { class: 'setting-label', text: 'Toolbar Placement' }),
+          el('span', { class: 'setting-desc', text: 'Dock the drawing toolbar on any edge or float freely' })
+        ]),
+        el('select', {
+          class: 'select-pill',
+          onchange: (e) => store.updatePref('toolbarPosition', e.target.value)
+        }, [
+          el('option', { value: 'bottom', text: 'Bottom', selected: store.toolbarPosition === 'bottom' }),
+          el('option', { value: 'top', text: 'Top', selected: store.toolbarPosition === 'top' }),
+          el('option', { value: 'left', text: 'Left Side', selected: store.toolbarPosition === 'left' }),
+          el('option', { value: 'right', text: 'Right Side', selected: store.toolbarPosition === 'right' }),
+          el('option', { value: 'floating', text: 'Floating', selected: store.toolbarPosition === 'floating' })
+        ])
+      ]),
       el('div', { class: 'setting-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '10px', paddingTop: '14px' } }, [
         el('div', { class: 'setting-meta' }, [
           el('span', { class: 'setting-label', text: 'Offline Storage & Backup' }),

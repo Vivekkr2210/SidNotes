@@ -260,6 +260,59 @@
   padding: 20px 24px calc(92px + var(--safe-bottom));
 }
 
+.lib-folder-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 14px;
+  margin-bottom: 6px;
+  scrollbar-width: none;
+}
+
+.lib-folder-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.folder-pill {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--transition-fast);
+}
+
+.folder-pill:hover {
+  background: var(--bg-surface-2);
+  color: var(--text-1);
+  border-color: var(--border-strong);
+}
+
+.folder-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.folder-pill.add-btn {
+  border-style: dashed;
+  color: var(--accent);
+}
+
+.folder-pill-cnt {
+  font-size: 11px;
+  opacity: 0.68;
+}
+
 .lib-header-row {
   display: flex;
   align-items: flex-end;

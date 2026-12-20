@@ -40,6 +40,11 @@ export const defaultToolState = {
     color: '#3B6EF5',
     size: 3.5,
     filled: false
+  },
+  laser: {
+    mode: 'trail', // trail | dot
+    color: '#FF2D55',
+    size: 6
   }
 };
 
@@ -51,6 +56,7 @@ export const store = {
   stylusEraserShortcut: true, // S Pen button / tail tip switches to eraser
   twoFingerUndo: true,       // 2-finger tap to undo
   snapShapes: true,          // hold briefly / quick straight-line hint
+  toolbarPosition: 'bottom', // bottom | top | left | right | floating
   viewMode: 'grid',          // grid | list
   sortBy: 'updatedAt',       // updatedAt | createdAt | title
   sidebarCollapsed: window.innerWidth <= 820,
@@ -80,6 +86,7 @@ export const store = {
     if (typeof prefs.stylusEraserShortcut === 'boolean') this.stylusEraserShortcut = prefs.stylusEraserShortcut;
     if (typeof prefs.twoFingerUndo === 'boolean') this.twoFingerUndo = prefs.twoFingerUndo;
     if (typeof prefs.snapShapes === 'boolean') this.snapShapes = prefs.snapShapes;
+    if (prefs.toolbarPosition) this.toolbarPosition = prefs.toolbarPosition;
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
     if (prefs.tool) {
@@ -90,7 +97,8 @@ export const store = {
         pencil: { ...defaultToolState.pencil, ...(prefs.tool.pencil || {}) },
         highlighter: { ...defaultToolState.highlighter, ...(prefs.tool.highlighter || {}) },
         eraser: { ...defaultToolState.eraser, ...(prefs.tool.eraser || {}) },
-        shape: { ...defaultToolState.shape, ...(prefs.tool.shape || {}) }
+        shape: { ...defaultToolState.shape, ...(prefs.tool.shape || {}) },
+        laser: { ...defaultToolState.laser, ...(prefs.tool.laser || {}) }
       };
     }
     this.applyTheme();

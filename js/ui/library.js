@@ -412,9 +412,59 @@ export class LibraryView {
         el('h1', { class: 'lib-title', text: this.getHeading() }),
         el('span', { class: 'lib-subtitle', text: `${notes.length} note${notes.length === 1 ? '' : 's'}${store.searchQuery ? ` matching "${store.searchQuery}"` : ''}` })
       ]),
-      el('div', { class: 'lib-controls' }, [sortSel, viewToggle])
+      el('div', { class: 'lib-controls' }, [
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          title: 'Create a new folder to organize notes',
+          onclick: () => openFolderModal({
+            onSave: async ({ name, color }) => {
+              await putFolder({ id: uid('fld'), name, color, order: store.folders.length, createdAt: Date.now() });
+              syncManager.schedulePush();
+              await this.refresh();
+              showToast(`Folder "${name}" created`, 'success');
+            }
+          })
+        }, [icon('folderPlus', 16), 'New Folder']),
+        sortSel,
+        viewToggle
+      ])
     ]);
     this.contentEl.appendChild(headerRow);
+
+    // Always-visible Folder Strip for effortless note organization on tablet & PC
+    if (store.activeFilter.type !== 'trash') {
+      const activeNotes = store.notes.filter((n) => !n.trashed);
+      const strip = el('div', { class: 'lib-folder-strip' }, [
+        el('button', {
+          class: `folder-pill ${store.activeFilter.type === 'all' ? 'active' : ''}`,
+          onclick: () => this.setFilter('all', null)
+        }, [icon('notes', 14), 'All', el('span', { class: 'folder-pill-cnt', text: String(activeNotes.length) })]),
+        ...store.folders.map((f) => {
+          const cnt = activeNotes.filter((n) => n.folderId === f.id).length;
+          const isAct = store.activeFilter.type === 'folder' && store.activeFilter.id === f.id;
+          return el('button', {
+            class: `folder-pill ${isAct ? 'active' : ''}`,
+            onclick: () => this.setFilter('folder', f.id)
+          }, [
+            el('span', { class: 'folder-dot', style: { background: f.color || '#3B6EF5' } }),
+            f.name,
+            el('span', { class: 'folder-pill-cnt', text: String(cnt) })
+          ]);
+        }),
+        el('button', {
+          class: 'folder-pill add-btn',
+          onclick: () => openFolderModal({
+            onSave: async ({ name, color }) => {
+              await putFolder({ id: uid('fld'), name, color, order: store.folders.length, createdAt: Date.now() });
+              syncManager.schedulePush();
+              await this.refresh();
+              showToast(`Folder "${name}" created`, 'success');
+            }
+          })
+        }, [icon('folderPlus', 14), 'Add Folder'])
+      ]);
+      this.contentEl.appendChild(strip);
+    }
 
     if (store.activeFilter.type === 'trash' && notes.length > 0) {
       this.contentEl.appendChild(el('div', { class: 'trash-banner' }, [

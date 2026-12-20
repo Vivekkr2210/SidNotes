@@ -1,5 +1,5 @@
-// Note Editor View — Full tablet studio with canvas, page drawer, media overlay, toolbar, audio & export
-import { el, uid, debounce, showToast, showBusy, deepClone } from '../utils.js';
+// Note Editor View — Stable vertical multi-page scrollable studio (Samsung Notes style)
+import { el, uid, clamp, debounce, showToast, showBusy, deepClone } from '../utils.js';
 import { icon } from '../icons.js';
 import { store } from '../state.js';
 import {
@@ -11,11 +11,11 @@ import {
   putAsset,
   createPageData
 } from '../db.js';
-import { CanvasEngine } from '../canvas/engine.js';
+import { PageCanvasController } from '../canvas/pageEngine.js';
 import { generateThumbnailDataUrl, clearImageCache } from '../canvas/renderer.js';
-import { MediaLayer } from './mediaLayer.js';
 import { FloatingToolbar } from './toolbar.js';
 import { AudioDrawer } from './audio.js';
+import { createColorWheel } from './colorWheel.js';
 import { rasterizePdfToPages } from '../pdf/pdfManager.js';
 import { exportNoteAsPdf, exportPageAsPng, exportSingleNoteBackup } from '../export/exporter.js';
 import { openHandwritingToTextModal } from '../ocr/handwriting.js';
@@ -29,6 +29,8 @@ import {
   confirmDialog
 } from './modals.js';
 
+const MAX_HISTORY = 60;
+
 export class EditorView {
   constructor(mountEl, { onBack }) {
     this.mountEl = mountEl;
@@ -36,21 +38,30 @@ export class EditorView {
 
     this.note = null;
     this.pages = [];
-    this.pageIndex = 0;
+    this.controllers = []; // PageCanvasController[] in vertical order
+    this.activeIndex = 0;
+    this.zoom = 1;
     this.pageThumbs = new Map();
     this.drawerOpen = window.innerWidth > 900;
 
-    this.engine = null;
-    this.mediaLayer = null;
+    this.history = []; // [{ pageId, strokes, shapes, items }]
+    this.redoStack = [];
+    this.activeSelectionCtrl = null;
+
     this.toolbar = null;
     this.audioDrawer = null;
+    this.pendingDirtyPages = new Set();
 
-    this.debouncedSave = debounce(() => this.persistCurrentPage(), 380);
-    this.debouncedThumb = debounce(() => this.refreshCurrentThumb(), 650);
+    this.debouncedSave = debounce(() => this.persistDirtyPages(), 380);
+    this.debouncedThumb = debounce(() => this.refreshThumbForPage(this.activeIndex), 700);
   }
 
   get currentPage() {
-    return this.pages[this.pageIndex] || null;
+    return this.pages[this.activeIndex] || null;
+  }
+
+  get currentCtrl() {
+    return this.controllers[this.activeIndex] || null;
   }
 
   async open(noteId) {
@@ -64,46 +75,80 @@ export class EditorView {
     this.note = note;
     this.pages = await getPagesForNote(noteId, note.pageOrder);
     if (!this.pages.length) {
-      const p = createPageData(noteId, { template: note.defaultTemplate || 'lined', paperColor: note.defaultPaperColor || '#FFFFFF' });
+      const p = createPageData(noteId, {
+        template: note.defaultTemplate || 'lined',
+        paperColor: note.defaultPaperColor || '#FFFFFF'
+      });
       this.pages = [p];
       note.pageOrder = [p.id];
       await putPage(p);
       await putNote(note);
     }
-    this.pageIndex = 0;
+
+    this.activeIndex = 0;
+    this.history = [];
+    this.redoStack = [];
     this.pageThumbs.clear();
+    this.pendingDirtyPages.clear();
 
     this.renderShell();
-    this.initEngines();
-    await this.loadPage(0, true);
+    this.computeInitialZoom();
+    await this.rebuildPages();
+    this.initChrome();
     await this.audioDrawer.load();
     this.updateAudioBadge();
     this.generateAllThumbs();
-    this.bindGlobalKeys();
+    this.bindGlobalEvents();
   }
 
   destroy() {
     this.debouncedSave.cancel();
     this.debouncedThumb.cancel();
-    this.unbindGlobalKeys();
-    this.engine?.destroy();
-    this.mediaLayer?.destroy();
+    this.unbindGlobalEvents();
+    for (const c of this.controllers) c.destroy();
+    this.controllers = [];
     this.toolbar?.destroy();
     this.audioDrawer?.destroy();
     clearImageCache();
-    this.engine = null;
-    this.mediaLayer = null;
     this.toolbar = null;
     this.audioDrawer = null;
+    this.activeSelectionCtrl = null;
   }
 
   async closeAndReturn() {
-    if (this.note && this.currentPage) {
-      await this.persistCurrentPage();
-      await this.refreshCurrentThumb(true);
+    if (this.note) {
+      await this.persistDirtyPages();
+      await this.refreshThumbForPage(0, true);
     }
     this.destroy();
     this.onBack();
+  }
+
+  computeInitialZoom() {
+    const sw = this.scrollerEl?.clientWidth || window.innerWidth - (this.drawerOpen ? 180 : 0);
+    const pad = 56;
+    const baseW = this.pages[0]?.width || 900;
+    this.zoom = clamp((sw - pad) / baseW, 0.45, 1.05);
+  }
+
+  applyZoom(nextZoom) {
+    this.zoom = clamp(nextZoom, 0.35, 2.5);
+    for (const c of this.controllers) c.applyZoom(this.zoom);
+    const widest = Math.max(...this.pages.map((p) => p.width * this.zoom), 0);
+    this.scrollerEl.classList.toggle('zoomed-x', widest > this.scrollerEl.clientWidth - 24);
+    this.zoomPill.textContent = `${Math.round(this.zoom * 100)}%`;
+
+    clearTimeout(this._sharpTimer);
+    this._sharpTimer = setTimeout(() => {
+      for (const c of this.controllers) c.refreshSharp();
+    }, 240);
+  }
+
+  fitToWidth() {
+    const sw = this.scrollerEl.clientWidth || 800;
+    const baseW = this.currentPage?.width || 900;
+    this.applyZoom(clamp((sw - 64) / baseW, 0.4, 1.35));
+    this.scrollerEl.scrollLeft = 0;
   }
 
   renderShell() {
@@ -119,20 +164,22 @@ export class EditorView {
         this.note.title = this.titleInput.value.trim() || 'Untitled Note';
         this.titleInput.value = this.note.title;
         await this.persistNoteMeta();
+        syncManager.schedulePush();
       }
     });
 
-    this.undoBtn = el('button', { class: 'icon-btn sm', title: 'Undo (Ctrl+Z)', disabled: true, onclick: () => this.engine?.undo() }, icon('undo', 18));
-    this.redoBtn = el('button', { class: 'icon-btn sm', title: 'Redo (Ctrl+Y)', disabled: true, onclick: () => this.engine?.redo() }, icon('redo', 18));
+    this.undoBtn = el('button', { class: 'icon-btn sm', title: 'Undo (Ctrl+Z)', disabled: true, onclick: () => this.undo() }, icon('undo', 18));
+    this.redoBtn = el('button', { class: 'icon-btn sm', title: 'Redo (Ctrl+Y)', disabled: true, onclick: () => this.redo() }, icon('redo', 18));
 
     this.palmBtn = el('button', {
       class: `palm-pill ${store.palmRejection ? 'active' : ''}`,
-      title: 'Palm rejection: when ON, stylus writes and finger pans/zooms',
+      title: 'Palm rejection: when ON, stylus writes and finger strictly scrolls',
       onclick: async () => {
         await store.updatePref('palmRejection', !store.palmRejection);
         this.palmBtn.classList.toggle('active', store.palmRejection);
         this.palmLabel.textContent = store.palmRejection ? 'Stylus Only' : 'Touch Draw';
-        showToast(store.palmRejection ? 'Palm rejection ON — finger pans & zooms' : 'Touch draw ON — finger & stylus draw', 'info', 1800);
+        for (const c of this.controllers) c.syncTouchAction();
+        showToast(store.palmRejection ? 'Palm rejection ON — finger scrolls cleanly' : 'Touch draw ON — finger & stylus draw', 'info', 1800);
       }
     }, [
       icon('stylus', 15),
@@ -141,15 +188,14 @@ export class EditorView {
 
     this.zoomPill = el('button', {
       class: 'zoom-pill',
-      title: 'Fit page to screen',
-      text: '100%',
-      onclick: () => this.engine?.fitToStage()
+      title: 'Fit page width',
+      text: `${Math.round(this.zoom * 100)}%`,
+      onclick: () => this.fitToWidth()
     });
 
     this.audioToggleBtn = el('button', {
       class: 'icon-btn sm',
       title: 'Audio memos',
-      style: { position: 'relative' },
       onclick: () => this.audioDrawer?.toggle()
     }, icon('mic', 18));
 
@@ -186,63 +232,62 @@ export class EditorView {
     this.pageDrawerEl = el('aside', { class: `page-drawer ${this.drawerOpen ? '' : 'collapsed'}` }, [
       el('div', { class: 'page-drawer-header' }, [
         el('span', { text: 'Pages' }),
-        el('button', { class: 'icon-btn sm', title: 'Add page', onclick: () => this.addPageAfterCurrent() }, icon('pageAdd', 16))
+        el('button', { class: 'icon-btn sm', title: 'Add page', onclick: () => this.addPageAfterIndex(this.activeIndex) }, icon('pageAdd', 16))
       ]),
       this.pageListEl,
       el('div', { class: 'page-drawer-footer' }, [
         el('button', {
           class: 'btn btn-secondary btn-sm',
           style: { width: '100%' },
-          onclick: () => this.addPageAfterCurrent()
+          onclick: () => this.addPageAfterIndex(this.pages.length - 1)
         }, [icon('plus', 15), 'Add Page'])
       ])
     ]);
 
-    // Layered Canvas Sheet
-    this.bgCanvas = el('canvas', { id: 'canvas-bg' });
-    this.inkCanvas = el('canvas', { id: 'canvas-ink' });
-    this.mediaLayerEl = el('div', { class: 'media-layer' });
-    this.liveCanvas = el('canvas', { id: 'canvas-live' });
-    this.overlayCanvas = el('canvas', { id: 'canvas-overlay' });
+    // Stable vertical document scroller (next page sits directly below previous page!)
+    this.docColumnEl = el('div', { class: 'doc-column' });
+    this.addPageBottomBtn = el('button', {
+      class: 'doc-add-page-btn',
+      onclick: () => this.addPageAfterIndex(this.pages.length - 1)
+    }, [icon('pageAdd', 18), 'Add Next Page']);
+    this.scrollerEl = el('div', { class: 'doc-scroller' }, [this.docColumnEl, this.addPageBottomBtn]);
+    this.stageEl = el('div', { class: 'canvas-stage' }, this.scrollerEl);
 
-    this.sheetEl = el('div', { class: 'page-sheet' }, [
-      this.bgCanvas,
-      this.inkCanvas,
-      this.mediaLayerEl,
-      this.liveCanvas,
-      this.overlayCanvas
-    ]);
-
-    this.viewportEl = el('div', { class: 'canvas-viewport' }, this.sheetEl);
-    this.stageEl = el('div', { class: 'canvas-stage' }, this.viewportEl);
-
-    // Floating Lasso Selection Bar
+    // Floating Lasso Selection Bar (positioned fixed relative to stage)
     this.lassoBar = el('div', { class: 'lasso-bar hidden' }, [
       el('button', {
-        title: 'Convert selected handwriting to editable text',
+        title: 'Convert selected handwriting to text',
         onclick: () => this.convertHandwriting(true)
       }, [icon('sparkles', 14), 'To Text']),
-      el('button', { onclick: () => this.engine?.duplicateSelection() }, [icon('copy', 14), 'Duplicate']),
+      el('button', { onclick: () => this.activeSelectionCtrl?.duplicateSelection() }, [icon('copy', 14), 'Duplicate']),
       el('button', {
         onclick: (e) => {
-          const colors = ['#111827', '#3B6EF5', '#DC2626', '#16A34A', '#7C3AED', '#D97706'];
-          openPopover(e.currentTarget, el('div', { class: 'swatch-grid' }, colors.map((c) => el('button', {
-            class: 'swatch',
-            style: { background: c },
-            onclick: () => { this.engine?.recolorSelection(c); closePopover(); }
-          }))), { placement: 'top', align: 'center' });
+          const ctrl = this.activeSelectionCtrl;
+          if (!ctrl) return;
+          const wheel = createColorWheel({
+            value: '#3B6EF5',
+            size: 136,
+            onChange: (hex) => ctrl.recolorSelection(hex)
+          });
+          openPopover(e.currentTarget, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '200px' } }, [
+            el('div', { class: 'swatch-grid' }, ['#111827', '#3B6EF5', '#DC2626', '#16A34A', '#7C3AED', '#D97706'].map((c) => el('button', {
+              class: 'swatch', style: { background: c },
+              onclick: () => { ctrl.recolorSelection(c); closePopover(); }
+            }))),
+            wheel
+          ]), { placement: 'top', align: 'center' });
         }
       }, 'Color'),
-      el('button', { class: 'danger', onclick: () => this.engine?.deleteSelection() }, [icon('trash', 14), 'Delete'])
+      el('button', { class: 'danger', onclick: () => this.activeSelectionCtrl?.deleteSelection() }, [icon('trash', 14), 'Delete'])
     ]);
     this.stageEl.appendChild(this.lassoBar);
 
-    // Floating Page Nav Pill
+    // Floating Page Indicator Pill
     this.pageNavLabel = el('span', { text: '1 / 1' });
     const pageNav = el('div', { class: 'page-nav-pill' }, [
-      el('button', { class: 'icon-btn sm', style: { width: '26px', height: '26px' }, title: 'Previous page', onclick: () => this.goPage(this.pageIndex - 1) }, icon('back', 15)),
+      el('button', { class: 'icon-btn sm', style: { width: '26px', height: '26px' }, title: 'Previous page', onclick: () => this.scrollToPage(this.activeIndex - 1) }, icon('arrowUp', 15)),
       this.pageNavLabel,
-      el('button', { class: 'icon-btn sm', style: { width: '26px', height: '26px' }, title: 'Next page', onclick: () => this.goPage(this.pageIndex + 1) }, icon('chevronRight', 15))
+      el('button', { class: 'icon-btn sm', style: { width: '26px', height: '26px' }, title: 'Next page', onclick: () => this.scrollToPage(this.activeIndex + 1) }, icon('arrowDown', 15))
     ]);
     this.stageEl.appendChild(pageNav);
 
@@ -250,50 +295,27 @@ export class EditorView {
     this.mountEl.append(topbar, body);
   }
 
-  initEngines() {
-    this.mediaLayer = new MediaLayer(this.mediaLayerEl, {
-      getPage: () => this.currentPage,
-      getZoom: () => this.engine?.zoom || 1,
-      onBeforeMutate: () => this.engine?.pushSnapshot(),
-      onChange: () => this.markDirty()
-    });
-
-    this.engine = new CanvasEngine({
-      stageEl: this.stageEl,
-      viewportEl: this.viewportEl,
-      sheetEl: this.sheetEl,
-      bgCanvas: this.bgCanvas,
-      inkCanvas: this.inkCanvas,
-      liveCanvas: this.liveCanvas,
-      overlayCanvas: this.overlayCanvas,
-      onChange: () => this.markDirty(),
-      onZoomChange: (z) => { this.zoomPill.textContent = `${Math.round(z * 100)}%`; },
-      onHistoryChange: ({ canUndo, canRedo }) => {
-        this.undoBtn.disabled = !canUndo;
-        this.redoBtn.disabled = !canRedo;
-      },
-      onSelectionChange: (rect) => this.updateLassoBar(rect),
-      onRequestTextBox: (x, y) => {
-        this.mediaLayer.addTextBox(x, y, '');
-        this.syncMediaInteractivity();
-      },
-      onMediaRedraw: () => this.mediaLayer.render()
-    });
-
+  initChrome() {
     this.toolbar = new FloatingToolbar(this.stageEl, {
       onInsertImage: () => this.promptInsertImage(),
       onInsertSticker: (svg, w, h) => {
-        this.mediaLayer.addStickerItem(svg, w, h);
-        this.syncMediaInteractivity();
+        this.currentCtrl?.mediaLayer.addStickerItem(svg, w, h);
+        this.currentCtrl?.syncTouchAction();
       },
       onToggleAudio: () => this.audioDrawer?.toggle(),
       onToolChange: () => {
-        this.engine?.clearSelection();
-        this.mediaLayer?.clearSelection();
-        this.syncMediaInteractivity();
+        for (const c of this.controllers) {
+          c.clearSelection();
+          c.mediaLayer.clearSelection();
+          c.syncTouchAction();
+        }
+      },
+      onPositionChange: () => {
+        // Re-check horizontal fit after rail padding changes
+        const widest = Math.max(...this.pages.map((p) => p.width * this.zoom), 0);
+        this.scrollerEl.classList.toggle('zoomed-x', widest > this.scrollerEl.clientWidth - 24);
       }
     });
-    this.syncMediaInteractivity();
 
     this.audioDrawer = new AudioDrawer(this.stageEl, {
       getNoteId: () => this.note?.id,
@@ -302,15 +324,148 @@ export class EditorView {
         if (this.note.audioCount !== cnt) {
           this.note.audioCount = cnt;
           await putNote(this.note);
+          syncManager.schedulePush();
         }
         this.updateAudioBadge();
       }
     });
   }
 
-  syncMediaInteractivity() {
-    if (!this.mediaLayerEl) return;
-    this.mediaLayerEl.classList.toggle('interactive', store.tool.activeTool === 'text');
+  async rebuildPages() {
+    for (const c of this.controllers) c.destroy();
+    this.controllers = [];
+    this.docColumnEl.innerHTML = '';
+
+    for (let i = 0; i < this.pages.length; i++) {
+      const ctrl = this.createController(this.pages[i], i);
+      this.controllers.push(ctrl);
+      this.docColumnEl.appendChild(ctrl.slotEl);
+    }
+
+    this.zoomPill.textContent = `${Math.round(this.zoom * 100)}%`;
+    this.updatePageLabels();
+    this.renderPageDrawer();
+
+    // Render all pages cleanly
+    await Promise.all(this.controllers.map((c) => c.renderAll()));
+  }
+
+  createController(page, idx) {
+    return new PageCanvasController(page, idx, {
+      totalPages: this.pages.length,
+      zoom: this.zoom,
+      onFocus: (ctrl) => {
+        const i = this.controllers.indexOf(ctrl);
+        if (i >= 0 && i !== this.activeIndex) {
+          this.activeIndex = i;
+          this.updatePageLabels();
+          this.renderPageDrawerActive();
+        }
+      },
+      onBeforeMutate: (ctrl) => this.pushSnapshot(ctrl.page),
+      onChange: (ctrl) => this.markDirty(ctrl.page),
+      onSelectionChange: (rect, ctrl) => this.updateLassoBar(rect, ctrl),
+      onDuplicatePage: (i) => this.duplicatePage(i),
+      onDeletePage: (i) => this.removePage(i)
+    });
+  }
+
+  // Undo / Redo across pages
+  pushSnapshot(page) {
+    this.history.push({
+      pageId: page.id,
+      strokes: deepClone(page.strokes || []),
+      shapes: deepClone(page.shapes || []),
+      items: deepClone(page.items || [])
+    });
+    if (this.history.length > MAX_HISTORY) this.history.shift();
+    this.redoStack = [];
+    this.emitHistory();
+  }
+
+  undo() {
+    if (!this.history.length) return false;
+    const prev = this.history.pop();
+    const ctrl = this.controllers.find((c) => c.page.id === prev.pageId);
+    if (!ctrl) return false;
+    this.redoStack.push({
+      pageId: ctrl.page.id,
+      strokes: deepClone(ctrl.page.strokes || []),
+      shapes: deepClone(ctrl.page.shapes || []),
+      items: deepClone(ctrl.page.items || [])
+    });
+    ctrl.page.strokes = prev.strokes;
+    ctrl.page.shapes = prev.shapes;
+    ctrl.page.items = prev.items;
+    ctrl.clearSelection();
+    ctrl.redrawInk();
+    ctrl.mediaLayer.render();
+    this.markDirty(ctrl.page);
+    this.emitHistory();
+    return true;
+  }
+
+  redo() {
+    if (!this.redoStack.length) return false;
+    const next = this.redoStack.pop();
+    const ctrl = this.controllers.find((c) => c.page.id === next.pageId);
+    if (!ctrl) return false;
+    this.history.push({
+      pageId: ctrl.page.id,
+      strokes: deepClone(ctrl.page.strokes || []),
+      shapes: deepClone(ctrl.page.shapes || []),
+      items: deepClone(ctrl.page.items || [])
+    });
+    ctrl.page.strokes = next.strokes;
+    ctrl.page.shapes = next.shapes;
+    ctrl.page.items = next.items;
+    ctrl.clearSelection();
+    ctrl.redrawInk();
+    ctrl.mediaLayer.render();
+    this.markDirty(ctrl.page);
+    this.emitHistory();
+    return true;
+  }
+
+  emitHistory() {
+    this.undoBtn.disabled = this.history.length === 0;
+    this.redoBtn.disabled = this.redoStack.length === 0;
+  }
+
+  updatePageLabels() {
+    this.pageNavLabel.textContent = `${this.activeIndex + 1} / ${this.pages.length}`;
+    this.controllers.forEach((c, i) => c.updateMeta(i, this.pages.length));
+  }
+
+  renderPageDrawerActive() {
+    this.pageListEl.querySelectorAll('.page-thumb-item').forEach((node, i) => {
+      node.classList.toggle('active', i === this.activeIndex);
+    });
+  }
+
+  scrollToPage(index) {
+    if (index < 0 || index >= this.controllers.length) return;
+    this.activeIndex = index;
+    this.controllers[index].slotEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    this.updatePageLabels();
+    this.renderPageDrawerActive();
+  }
+
+  updateLassoBar(rect, ctrl) {
+    if (!rect) {
+      if (this.activeSelectionCtrl === ctrl) {
+        this.activeSelectionCtrl = null;
+        this.lassoBar.classList.add('hidden');
+      }
+      return;
+    }
+    this.activeSelectionCtrl = ctrl;
+    const sr = this.stageEl.getBoundingClientRect();
+    const left = Math.max(120, Math.min(sr.width - 120, rect.clientCenterX - sr.left));
+    const top = Math.max(54, rect.clientTop - sr.top - 12);
+    this.lassoBar.style.left = `${left}px`;
+    this.lassoBar.style.top = `${top}px`;
+    this.lassoBar.classList.remove('hidden');
   }
 
   updateAudioBadge() {
@@ -319,44 +474,21 @@ export class EditorView {
     this.audioToggleBtn.title = cnt > 0 ? `Audio memos (${cnt})` : 'Audio memos';
   }
 
-  updateLassoBar(rect) {
-    if (!rect) {
-      this.lassoBar.classList.add('hidden');
-      return;
-    }
-    this.lassoBar.classList.remove('hidden');
-    const left = Math.max(110, Math.min(this.stageEl.clientWidth - 110, rect.cx));
-    const top = Math.max(54, rect.y - 12);
-    this.lassoBar.style.left = `${left}px`;
-    this.lassoBar.style.top = `${top}px`;
-  }
-
-  async loadPage(index, fit = false) {
-    if (index < 0 || index >= this.pages.length) return;
-    if (this.currentPage) await this.persistCurrentPage();
-    this.pageIndex = index;
-    const page = this.pages[index];
-    await this.engine.setPage(page, true);
-    if (fit) this.engine.fitToStage();
-    this.pageNavLabel.textContent = `${this.pageIndex + 1} / ${this.pages.length}`;
-    this.renderPageDrawer();
-  }
-
-  async goPage(index) {
-    if (index < 0 || index >= this.pages.length) return;
-    await this.loadPage(index, false);
-  }
-
-  markDirty() {
+  markDirty(page) {
+    if (page) this.pendingDirtyPages.add(page.id);
     this.saveDot.classList.add('saving');
     this.debouncedSave();
     this.debouncedThumb();
   }
 
-  async persistCurrentPage() {
-    const page = this.currentPage;
-    if (!page || !this.note) return;
-    await putPage(page);
+  async persistDirtyPages() {
+    if (!this.note) return;
+    const ids = [...this.pendingDirtyPages];
+    this.pendingDirtyPages.clear();
+    for (const id of ids) {
+      const p = this.pages.find((x) => x.id === id);
+      if (p) await putPage(p);
+    }
     await this.persistNoteMeta();
     this.saveDot.classList.remove('saving');
     syncManager.schedulePush();
@@ -377,18 +509,17 @@ export class EditorView {
     await putNote(this.note);
   }
 
-  async refreshCurrentThumb(forceSaveNote = false) {
-    const page = this.currentPage;
+  async refreshThumbForPage(index, forceSaveNote = false) {
+    const page = this.pages[index];
     if (!page || !this.note) return;
     const dataUrl = await generateThumbnailDataUrl(page);
     if (dataUrl) {
       this.pageThumbs.set(page.id, dataUrl);
       const img = this.pageListEl.querySelector(`[data-thumb-id="${page.id}"]`);
       if (img) img.src = dataUrl;
-      if (this.pageIndex === 0) {
+      if (index === 0) {
         this.note.thumbnail = dataUrl;
-        if (forceSaveNote) await putNote(this.note);
-        else await putNote(this.note);
+        if (forceSaveNote || true) await putNote(this.note);
       }
     }
   }
@@ -409,8 +540,8 @@ export class EditorView {
     this.pages.forEach((p, idx) => {
       const thumbSrc = this.pageThumbs.get(p.id) || '';
       const item = el('div', {
-        class: `page-thumb-item ${idx === this.pageIndex ? 'active' : ''}`,
-        onclick: () => this.goPage(idx)
+        class: `page-thumb-item ${idx === this.activeIndex ? 'active' : ''}`,
+        onclick: () => this.scrollToPage(idx)
       }, [
         el('div', { class: 'page-thumb-frame' }, [
           el('img', { 'data-thumb-id': p.id, src: thumbSrc, alt: `Page ${idx + 1}` })
@@ -433,18 +564,35 @@ export class EditorView {
     });
   }
 
-  async addPageAfterCurrent(tplOpts = null) {
-    const template = tplOpts?.template || this.currentPage?.template || this.note.defaultTemplate || 'lined';
-    const paperColor = tplOpts?.paperColor || this.currentPage?.paperColor || this.note.defaultPaperColor || '#FFFFFF';
-    const newPage = createPageData(this.note.id, { template, paperColor });
-    const insertAt = this.pageIndex + 1;
+  async addPageAfterIndex(afterIdx, tplOpts = null) {
+    const refPage = this.pages[afterIdx] || this.currentPage;
+    const template = tplOpts?.template || refPage?.template || this.note.defaultTemplate || 'lined';
+    const paperColor = tplOpts?.paperColor || refPage?.paperColor || this.note.defaultPaperColor || '#FFFFFF';
+    const templateOptions = tplOpts?.templateOptions || refPage?.templateOptions || null;
+    const newPage = createPageData(this.note.id, { template, paperColor, templateOptions });
+    const insertAt = Math.max(0, Math.min(this.pages.length, afterIdx + 1));
+
     this.pages.splice(insertAt, 0, newPage);
     await putPage(newPage);
     await this.persistNoteMeta();
+    syncManager.schedulePush();
+
+    const ctrl = this.createController(newPage, insertAt);
+    this.controllers.splice(insertAt, 0, ctrl);
+    if (insertAt < this.docColumnEl.children.length) {
+      this.docColumnEl.insertBefore(ctrl.slotEl, this.docColumnEl.children[insertAt]);
+    } else {
+      this.docColumnEl.appendChild(ctrl.slotEl);
+    }
+    await ctrl.renderAll();
+
     const url = await generateThumbnailDataUrl(newPage);
     if (url) this.pageThumbs.set(newPage.id, url);
-    await this.loadPage(insertAt, false);
-    showToast(`Added page ${insertAt + 1}`, 'success', 1200);
+
+    this.updatePageLabels();
+    this.renderPageDrawer();
+    this.scrollToPage(insertAt);
+    showToast(`Added page ${insertAt + 1} below`, 'success', 1200);
   }
 
   async duplicatePage(idx) {
@@ -456,9 +604,22 @@ export class EditorView {
     this.pages.splice(idx + 1, 0, copy);
     await putPage(copy);
     await this.persistNoteMeta();
+    syncManager.schedulePush();
+
+    const ctrl = this.createController(copy, idx + 1);
+    this.controllers.splice(idx + 1, 0, ctrl);
+    if (idx + 1 < this.docColumnEl.children.length) {
+      this.docColumnEl.insertBefore(ctrl.slotEl, this.docColumnEl.children[idx + 1]);
+    } else {
+      this.docColumnEl.appendChild(ctrl.slotEl);
+    }
+    await ctrl.renderAll();
+
     const url = await generateThumbnailDataUrl(copy);
     if (url) this.pageThumbs.set(copy.id, url);
-    await this.loadPage(idx + 1, false);
+    this.updatePageLabels();
+    this.renderPageDrawer();
+    this.scrollToPage(idx + 1);
   }
 
   async removePage(idx) {
@@ -471,11 +632,15 @@ export class EditorView {
     });
     if (!ok) return;
     const [removed] = this.pages.splice(idx, 1);
+    const [ctrl] = this.controllers.splice(idx, 1);
+    ctrl?.destroy();
     await deletePage(removed.id);
     this.pageThumbs.delete(removed.id);
     await this.persistNoteMeta();
-    const nextIdx = Math.min(idx, this.pages.length - 1);
-    await this.loadPage(nextIdx, false);
+    syncManager.schedulePush();
+    this.activeIndex = Math.min(idx, this.pages.length - 1);
+    this.updatePageLabels();
+    this.renderPageDrawer();
   }
 
   promptInsertImage() {
@@ -500,7 +665,7 @@ export class EditorView {
 
     const assetId = uid('img');
     await putAsset({ id: assetId, noteId: this.note.id, kind: 'image', mime: blob.type || 'image/png', name, blob, createdAt: Date.now() });
-    this.mediaLayer.addImageItem(assetId, dims.w, dims.h);
+    this.currentCtrl?.mediaLayer.addImageItem(assetId, dims.w, dims.h);
     showToast('Image inserted', 'success', 1200);
   }
 
@@ -513,16 +678,16 @@ export class EditorView {
       const busy = showBusy('Importing PDF pages...');
       try {
         const pairs = await rasterizePdfToPages(file, this.note.id, (i, total) => busy.update(`Adding PDF page ${i} of ${total}...`));
-        const insertAt = this.pageIndex + 1;
+        const insertAt = this.activeIndex + 1;
         for (let k = 0; k < pairs.length; k++) {
-          const { page, asset } = pairs[k];
-          await putAsset(asset);
-          await putPage(page);
-          this.pages.splice(insertAt + k, 0, page);
+          await putAsset(pairs[k].asset);
+          await putPage(pairs[k].page);
+          this.pages.splice(insertAt + k, 0, pairs[k].page);
         }
         await this.persistNoteMeta();
-        await this.loadPage(insertAt, true);
+        await this.rebuildPages();
         this.generateAllThumbs();
+        this.scrollToPage(insertAt);
         showToast(`Inserted ${pairs.length} PDF page${pairs.length === 1 ? '' : 's'}`, 'success');
       } catch (err) {
         showToast(err.message || 'Could not import PDF', 'error', 4500);
@@ -531,6 +696,37 @@ export class EditorView {
       }
     };
     inp.click();
+  }
+
+  convertHandwriting(selectedOnly = false) {
+    const ctrl = selectedOnly && this.activeSelectionCtrl ? this.activeSelectionCtrl : this.currentCtrl;
+    if (!ctrl) return;
+    const page = ctrl.page;
+    let strokes = page.strokes || [];
+    if (selectedOnly && ctrl.selection?.strokeIds?.size) {
+      const ids = ctrl.selection.strokeIds;
+      strokes = strokes.filter((s) => ids.has(s.id));
+    }
+    openHandwritingToTextModal({
+      strokes,
+      onInsertText: (text, bounds) => {
+        ctrl.mediaLayer.addTextBox(
+          Math.max(24, Math.round(bounds.x)),
+          Math.max(24, Math.round(bounds.y + bounds.h + 18)),
+          text
+        );
+        ctrl.syncTouchAction();
+      },
+      onReplaceStrokes: (text, bounds, strokeIds) => {
+        this.pushSnapshot(page);
+        page.strokes = page.strokes.filter((s) => !strokeIds.has(s.id));
+        ctrl.clearSelection();
+        ctrl.redrawInk();
+        ctrl.mediaLayer.addTextBox(Math.max(24, Math.round(bounds.x)), Math.max(24, Math.round(bounds.y)), text);
+        ctrl.syncTouchAction();
+        this.markDirty(page);
+      }
+    });
   }
 
   openTagsModal() {
@@ -546,6 +742,7 @@ export class EditorView {
             onclick: async () => {
               this.note.tags = this.note.tags.filter((x) => x !== t);
               await this.persistNoteMeta();
+              syncManager.schedulePush();
               renderChips();
             }
           }, icon('x', 11))
@@ -564,6 +761,7 @@ export class EditorView {
         if (!this.note.tags.includes(val)) {
           this.note.tags.push(val);
           await this.persistNoteMeta();
+          syncManager.schedulePush();
         }
         input.value = '';
         renderChips();
@@ -577,6 +775,7 @@ export class EditorView {
     folderSel.addEventListener('change', async () => {
       this.note.folderId = folderSel.value || null;
       await this.persistNoteMeta();
+      syncManager.schedulePush();
     });
 
     openModal({
@@ -589,37 +788,9 @@ export class EditorView {
     });
   }
 
-  convertHandwriting(selectedOnly = false) {
-    const page = this.currentPage;
-    if (!page) return;
-    let strokes = page.strokes || [];
-    if (selectedOnly && this.engine?.selection?.strokeIds?.size) {
-      const ids = this.engine.selection.strokeIds;
-      strokes = strokes.filter((s) => ids.has(s.id));
-    }
-    openHandwritingToTextModal({
-      strokes,
-      onInsertText: (text, bounds) => {
-        this.mediaLayer.addTextBox(
-          Math.max(24, Math.round(bounds.x)),
-          Math.max(24, Math.round(bounds.y + bounds.h + 18)),
-          text
-        );
-        this.syncMediaInteractivity();
-      },
-      onReplaceStrokes: (text, bounds, strokeIds) => {
-        this.engine.pushSnapshot();
-        page.strokes = page.strokes.filter((s) => !strokeIds.has(s.id));
-        this.engine.clearSelection();
-        this.engine.redrawInk();
-        this.mediaLayer.addTextBox(Math.max(24, Math.round(bounds.x)), Math.max(24, Math.round(bounds.y)), text);
-        this.syncMediaInteractivity();
-        this.markDirty();
-      }
-    });
-  }
-
   openMoreMenu(anchor) {
+    const ctrl = this.currentCtrl;
+    const page = this.currentPage;
     const items = [
       el('button', {
         class: 'menu-item',
@@ -627,34 +798,31 @@ export class EditorView {
           closePopover();
           openTemplateModal({
             title: 'Customize Page Template',
-            currentTemplate: this.currentPage?.template,
-            currentPaperColor: this.currentPage?.paperColor,
-            currentOptions: this.currentPage?.templateOptions,
+            currentTemplate: page?.template,
+            currentPaperColor: page?.paperColor,
+            currentOptions: page?.templateOptions,
             onApply: async ({ template, paperColor, templateOptions }) => {
-              this.currentPage.template = template;
-              this.currentPage.paperColor = paperColor;
-              this.currentPage.templateOptions = templateOptions;
-              if (this.currentPage.pdfBgId) {
+              page.template = template;
+              page.paperColor = paperColor;
+              page.templateOptions = templateOptions;
+              if (page.pdfBgId) {
                 const ok = await confirmDialog({
                   title: 'Replace PDF Background?',
                   message: 'Applying a paper template will replace the PDF background on this page.',
                   confirmLabel: 'Replace'
                 });
                 if (!ok) return;
-                this.currentPage.pdfBgId = null;
+                page.pdfBgId = null;
               }
-              await this.engine.refreshBackground();
-              this.markDirty();
+              await ctrl.refreshBackground();
+              this.markDirty(page);
             }
           });
         }
       }, [icon('sliders', 16), 'Template & Line Settings']),
       el('button', {
         class: 'menu-item',
-        onclick: () => {
-          closePopover();
-          this.convertHandwriting(false);
-        }
+        onclick: () => { closePopover(); this.convertHandwriting(false); }
       }, [icon('sparkles', 16), 'Handwriting to Text (OCR)']),
       el('button', {
         class: 'menu-item',
@@ -674,45 +842,26 @@ export class EditorView {
       }, [icon('book', 16), 'Customize Notebook Cover']),
       el('button', {
         class: 'menu-item',
-        onclick: () => {
-          closePopover();
-          this.currentPage.infinite = !this.currentPage.infinite;
-          if (this.currentPage.infinite) {
-            this.currentPage.width = Math.max(this.currentPage.width, 3600);
-            this.currentPage.height = Math.max(this.currentPage.height, 2800);
-            this.note.mode = 'infinite';
-          } else {
-            this.currentPage.width = 900;
-            this.currentPage.height = 1200;
-            this.note.mode = 'pages';
-          }
-          this.engine.setPage(this.currentPage, false).then(() => this.engine.fitToStage());
-          this.markDirty();
-          showToast(this.currentPage.infinite ? 'Switched to Infinite Canvas' : 'Switched to Standard Page', 'info');
-        }
-      }, [icon('infinity', 16), this.currentPage?.infinite ? 'Switch to Standard Page' : 'Switch to Infinite Canvas']),
-      el('button', {
-        class: 'menu-item',
         onclick: () => { closePopover(); this.openTagsModal(); }
       }, [icon('tag', 16), 'Folder & Tags']),
       el('button', {
         class: 'menu-item',
         onclick: () => { closePopover(); this.promptAppendPdf(); }
-      }, [icon('pdf', 16), 'Insert PDF Pages Here']),
+      }, [icon('pdf', 16), 'Insert PDF Pages Below']),
       el('div', { class: 'menu-sep' }),
       el('button', {
         class: 'menu-item',
         onclick: async () => {
           closePopover();
-          await this.persistCurrentPage();
-          await exportPageAsPng(this.currentPage, this.note.title, this.pageIndex + 1);
+          await this.persistDirtyPages();
+          await exportPageAsPng(page, this.note.title, this.activeIndex + 1);
         }
-      }, [icon('image', 16), 'Export Page as PNG']),
+      }, [icon('image', 16), 'Export Current Page PNG']),
       el('button', {
         class: 'menu-item',
         onclick: async () => {
           closePopover();
-          await this.persistCurrentPage();
+          await this.persistDirtyPages();
           await exportNoteAsPdf(this.note, this.pages);
         }
       }, [icon('download', 16), 'Export Notebook as PDF']),
@@ -720,7 +869,7 @@ export class EditorView {
         class: 'menu-item',
         onclick: async () => {
           closePopover();
-          await this.persistCurrentPage();
+          await this.persistDirtyPages();
           await exportSingleNoteBackup(this.note.id);
         }
       }, [icon('copy', 16), 'Backup Note (.json)']),
@@ -730,66 +879,97 @@ export class EditorView {
         onclick: async () => {
           closePopover();
           const ok = await confirmDialog({
-            title: 'Clear This Page?',
+            title: `Clear Page ${this.activeIndex + 1}?`,
             message: 'Remove all strokes, shapes, text boxes, and images from this page?',
             confirmLabel: 'Clear Page',
             danger: true
           });
           if (!ok) return;
-          this.engine.pushSnapshot();
-          this.currentPage.strokes = [];
-          this.currentPage.shapes = [];
-          this.currentPage.items = [];
-          this.engine.redrawInk();
-          this.mediaLayer.render();
-          this.markDirty();
+          this.pushSnapshot(page);
+          page.strokes = [];
+          page.shapes = [];
+          page.items = [];
+          ctrl.redrawInk();
+          ctrl.mediaLayer.render();
+          this.markDirty(page);
         }
       }, [icon('trash', 16), 'Clear Page Content'])
     ];
     openPopover(anchor, el('div', { class: 'menu-list' }, items), { align: 'right' });
   }
 
-  bindGlobalKeys() {
+  bindGlobalEvents() {
+    this._onScroll = () => {
+      // Update active page index based on which page occupies center of viewport
+      if (!this.controllers.length) return;
+      const sr = this.scrollerEl.getBoundingClientRect();
+      const midY = sr.top + sr.height * 0.42;
+      let best = this.activeIndex;
+      let bestDist = Infinity;
+      this.controllers.forEach((c, idx) => {
+        const r = c.slotEl.getBoundingClientRect();
+        const cy = r.top + r.height / 2;
+        const dist = (midY >= r.top && midY <= r.bottom) ? 0 : Math.abs(cy - midY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = idx;
+        }
+      });
+      if (best !== this.activeIndex) {
+        this.activeIndex = best;
+        this.updatePageLabels();
+        this.renderPageDrawerActive();
+      }
+      if (this.activeSelectionCtrl?.selection) {
+        this.activeSelectionCtrl.emitSelection();
+      }
+    };
+    this.scrollerEl.addEventListener('scroll', this._onScroll, { passive: true });
+
+    // Pinch / Ctrl+Wheel zoom smoothly around the stable vertical document column!
+    this._onWheel = (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.0022);
+        this.applyZoom(this.zoom * factor);
+      }
+    };
+    this.scrollerEl.addEventListener('wheel', this._onWheel, { passive: false });
+
     this._onKeyDown = (e) => {
       const inEditable = e.target.closest('input, textarea, [contenteditable="true"]');
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inEditable) {
         e.preventDefault();
-        if (e.shiftKey) this.engine?.redo();
-        else this.engine?.undo();
+        if (e.shiftKey) this.redo();
+        else this.undo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inEditable) {
         e.preventDefault();
-        this.engine?.redo();
+        this.redo();
         return;
       }
       if (inEditable) return;
-
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (this.engine?.selection) {
+        if (this.activeSelectionCtrl?.selection) {
           e.preventDefault();
-          this.engine.deleteSelection();
-        } else if (this.mediaLayer?.selectedId) {
+          this.activeSelectionCtrl.deleteSelection();
+        } else if (this.currentCtrl?.mediaLayer?.selectedId) {
           e.preventDefault();
-          this.mediaLayer.deleteItem(this.mediaLayer.selectedId);
+          this.currentCtrl.mediaLayer.deleteItem(this.currentCtrl.mediaLayer.selectedId);
         }
       } else if (e.key === '+' || e.key === '=') {
-        this.engine?.setZoom(this.engine.zoom * 1.15);
+        this.applyZoom(this.zoom * 1.15);
       } else if (e.key === '-') {
-        this.engine?.setZoom(this.engine.zoom / 1.15);
+        this.applyZoom(this.zoom / 1.15);
       } else if (e.key === '0') {
-        this.engine?.fitToStage();
-      } else if (e.key.toLowerCase() === 'p') {
-        this.toolbar?.setTool('pen');
-      } else if (e.key.toLowerCase() === 'h') {
-        this.toolbar?.setTool('highlighter');
-      } else if (e.key.toLowerCase() === 'e') {
-        this.toolbar?.setTool('eraser');
-      } else if (e.key.toLowerCase() === 'l') {
-        this.toolbar?.setTool('lasso');
-      } else if (e.key.toLowerCase() === 't') {
-        this.toolbar?.setTool('text');
-      }
+        this.fitToWidth();
+      } else if (e.key.toLowerCase() === 'p') this.toolbar?.setTool('pen');
+      else if (e.key.toLowerCase() === 'h') this.toolbar?.setTool('highlighter');
+      else if (e.key.toLowerCase() === 'e') this.toolbar?.setTool('eraser');
+      else if (e.key.toLowerCase() === 'l') this.toolbar?.setTool('lasso');
+      else if (e.key.toLowerCase() === 't') this.toolbar?.setTool('text');
+      else if (e.key.toLowerCase() === 'r') this.toolbar?.setTool('laser');
     };
 
     this._onPaste = async (e) => {
@@ -804,46 +984,15 @@ export class EditorView {
       }
     };
 
-    this._onDrop = async (e) => {
-      e.preventDefault();
-      const files = [...(e.dataTransfer?.files || [])];
-      for (const f of files) {
-        if (f.type.startsWith('image/')) {
-          await this.insertImageBlob(f, f.name);
-        } else if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
-          const busy = showBusy('Importing dropped PDF...');
-          try {
-            const pairs = await rasterizePdfToPages(f, this.note.id, (i, total) => busy.update(`Adding PDF page ${i} of ${total}...`));
-            const insertAt = this.pageIndex + 1;
-            for (let k = 0; k < pairs.length; k++) {
-              await putAsset(pairs[k].asset);
-              await putPage(pairs[k].page);
-              this.pages.splice(insertAt + k, 0, pairs[k].page);
-            }
-            await this.persistNoteMeta();
-            await this.loadPage(insertAt, true);
-            this.generateAllThumbs();
-            showToast(`Inserted ${pairs.length} PDF page${pairs.length === 1 ? '' : 's'}`, 'success');
-          } catch (err) {
-            showToast(err.message || 'Could not import PDF', 'error', 4500);
-          } finally {
-            busy.close();
-          }
-        }
-      }
-    };
-    this._onDragOver = (e) => e.preventDefault();
-
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('paste', this._onPaste);
-    this.stageEl.addEventListener('dragover', this._onDragOver);
-    this.stageEl.addEventListener('drop', this._onDrop);
   }
 
-  unbindGlobalKeys() {
+  unbindGlobalEvents() {
+    clearTimeout(this._sharpTimer);
+    if (this._onScroll && this.scrollerEl) this.scrollerEl.removeEventListener('scroll', this._onScroll);
+    if (this._onWheel && this.scrollerEl) this.scrollerEl.removeEventListener('wheel', this._onWheel);
     if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
     if (this._onPaste) window.removeEventListener('paste', this._onPaste);
-    if (this._onDragOver && this.stageEl) this.stageEl.removeEventListener('dragover', this._onDragOver);
-    if (this._onDrop && this.stageEl) this.stageEl.removeEventListener('drop', this._onDrop);
   }
 }

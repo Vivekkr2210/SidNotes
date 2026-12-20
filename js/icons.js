@@ -70,7 +70,13 @@ const PATHS = {
   sliders: '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
   laptop: '<rect width="18" height="12" x="3" y="4" rx="2"/><line x1="2" x2="22" y1="20" y2="20"/>',
-  smartphone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>'
+  smartphone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
+  laser: '<circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M19.1 4.9l-2.8 2.8M7.7 16.3l-2.8 2.8"/>',
+  dockTop: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6" y="6" width="12" height="4" rx="1" fill="currentColor" stroke="none"/>',
+  dockBottom: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6" y="14" width="12" height="4" rx="1" fill="currentColor" stroke="none"/>',
+  dockLeft: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6" y="6" width="4" height="12" rx="1" fill="currentColor" stroke="none"/>',
+  dockRight: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="14" y="6" width="4" height="12" rx="1" fill="currentColor" stroke="none"/>',
+  layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>'
 };
 
 export function iconSvg(name, size = 20, strokeWidth = 1.9) {
