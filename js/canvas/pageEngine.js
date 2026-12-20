@@ -2,7 +2,7 @@
 // Zero unwanted page drift, native vertical scroll, stylus pressure ink, lasso, shapes, and fading Laser Pen.
 import { store } from '../state.js';
 import { uid, clamp, deepClone, el, showToast } from '../utils.js';
-import { drawStroke, simplifyAndSmooth } from './ink.js';
+import { drawStroke, simplifyAndSmooth, StrokeStabilizer } from './ink.js';
 import { drawShape, recognizeFreehandShape } from './shapes.js';
 import {
   getStrokeBounds,
@@ -614,10 +614,15 @@ export class PageCanvasController {
 
     const pressure = e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.45) : 0.52;
     const cfg = activeTool === 'pencil' ? store.tool.pencil : activeTool === 'highlighter' ? store.tool.highlighter : store.tool.pen;
+    const now = e.timeStamp ? Math.round(e.timeStamp) : Date.now();
+    const stabilizer = new StrokeStabilizer(store.inkStabilization ?? 35);
+    stabilizer.filter(pt.x, pt.y, pressure, now);
     this.drawSession = {
       mode: 'stroke',
       pointerId: e.pointerId,
       pointerType: e.pointerType,
+      stabilizer,
+      rawLastPt: { x: pt.x, y: pt.y, p: pressure, t: now },
       stroke: {
         id: uid('st'),
         tool: activeTool,
@@ -626,7 +631,7 @@ export class PageCanvasController {
         color: cfg.color,
         size: cfg.size,
         opacity: cfg.opacity,
-        points: [{ x: pt.x, y: pt.y, p: pressure, t: Date.now() }]
+        points: [{ x: pt.x, y: pt.y, p: pressure, t: now }]
       }
     };
     this.scheduleShapeSnap();
@@ -720,18 +725,18 @@ export class PageCanvasController {
     if (this.drawSession.mode === 'stroke') {
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
       const pts = this.drawSession.stroke.points;
-      const stab = Math.max(0, Math.min(100, store.inkStabilization ?? 35)) / 100;
-      // Real-time streamline alpha: 0% => 1.0 (instant raw), 100% => 0.14 (ultra-steady glide)
-      const alpha = 1 - stab * 0.84;
-      for (const ce of coalesced) {
+      const stab = this.drawSession.stabilizer;
+      const nowBase = Date.now();
+      for (let idx = 0; idx < coalesced.length; idx++) {
+        const ce = coalesced[idx];
         const rawPt = this.clientToPage(ce.clientX, ce.clientY);
+        const p = ce.pointerType === 'pen' ? (ce.pressure > 0 ? ce.pressure : 0.45) : 0.52;
+        const ts = ce.timeStamp ? Math.round(ce.timeStamp) : (nowBase + idx);
+        this.drawSession.rawLastPt = { x: rawPt.x, y: rawPt.y, p, t: ts };
+        const sm = stab.filter(rawPt.x, rawPt.y, p, ts);
         const last = pts[pts.length - 1];
-        const minDist = 0.8 + stab * 1.4;
-        if (!last || Math.hypot(rawPt.x - last.x, rawPt.y - last.y) >= minDist) {
-          const p = ce.pointerType === 'pen' ? (ce.pressure > 0 ? ce.pressure : 0.45) : 0.52;
-          const sx = last && stab > 0.02 ? last.x + (rawPt.x - last.x) * alpha : rawPt.x;
-          const sy = last && stab > 0.02 ? last.y + (rawPt.y - last.y) * alpha : rawPt.y;
-          pts.push({ x: sx, y: sy, p, t: Date.now() });
+        if (!last || Math.hypot(sm.x - last.x, sm.y - last.y) >= 0.85) {
+          pts.push({ x: sm.x, y: sm.y, p: sm.p, t: ts });
         }
       }
       this.scheduleShapeSnap();
@@ -778,8 +783,23 @@ export class PageCanvasController {
     this.drawSession = null;
 
     if (session.mode === 'stroke') {
+      // Tail catch-up: smoothly connect to exact stylus lift point so letters never end short!
+      const pts = session.stroke.points;
+      if (session.rawLastPt && pts.length > 0) {
+        const last = pts[pts.length - 1];
+        const gap = Math.hypot(session.rawLastPt.x - last.x, session.rawLastPt.y - last.y);
+        if (gap > 1.2 && gap < 60) {
+          pts.push({
+            x: last.x + (session.rawLastPt.x - last.x) * 0.55,
+            y: last.y + (session.rawLastPt.y - last.y) * 0.55,
+            p: (last.p + session.rawLastPt.p) * 0.5,
+            t: session.rawLastPt.t
+          });
+          pts.push(session.rawLastPt);
+        }
+      }
       this.onBeforeMutate(this);
-      session.stroke.points = simplifyAndSmooth(session.stroke.points, store.inkStabilization ?? 35);
+      session.stroke.points = simplifyAndSmooth(pts, store.inkStabilization ?? 35);
       this.page.strokes.push(session.stroke);
       this.redrawInk();
       this.redrawLive();

@@ -419,14 +419,43 @@ export class FloatingToolbar {
         store.inkStabilization = v;
         readEl.textContent = labelOf(v);
         store.updatePref('inkStabilization', v);
+        renderPresets();
       }
     });
+
+    const presetRow = el('div', { style: { display: 'flex', gap: '5px', flexWrap: 'wrap' } });
+    const presets = [
+      { label: 'Raw', val: 0 },
+      { label: 'Natural', val: 35 },
+      { label: 'Neat Print', val: 60 },
+      { label: 'Calligraphy', val: 85 }
+    ];
+    const renderPresets = () => {
+      presetRow.innerHTML = '';
+      for (const pr of presets) {
+        presetRow.appendChild(el('button', {
+          class: `chip ${(store.inkStabilization ?? 35) === pr.val ? 'active' : ''}`,
+          style: { height: '24px', fontSize: '11px', padding: '0 8px' },
+          text: pr.label,
+          onclick: () => {
+            store.inkStabilization = pr.val;
+            slider.value = pr.val;
+            readEl.textContent = labelOf(pr.val);
+            store.updatePref('inkStabilization', pr.val);
+            renderPresets();
+          }
+        }));
+      }
+    };
+    renderPresets();
+
     return el('div', { class: 'field' }, [
       el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
-        el('span', { class: 'field-label', text: 'Ink Stability' }),
+        el('span', { class: 'field-label', text: 'Ink Stability (One-Euro)' }),
         readEl
       ]),
-      slider
+      slider,
+      presetRow
     ]);
   }
 

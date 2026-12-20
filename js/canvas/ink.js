@@ -30,7 +30,77 @@ function getPencilPattern(ctx, color) {
 }
 
 /**
- * Filter raw pointer samples to reduce micro-jitter while preserving tight handwriting corners.
+ * Lightweight 2D One-Euro Filter (Casiez et al.) for velocity-adaptive stylus stabilization.
+ * - Low speed  => strong jitter/tremor removal (smooth curves, steady horizontal/vertical strokes)
+ * - High speed => high cutoff (zero rubber-band lag, sharp corners preserved!)
+ */
+export class StrokeStabilizer {
+  constructor(stabilization = 35) {
+    this.setLevel(stabilization);
+    this.reset();
+  }
+
+  setLevel(stabilization = 35) {
+    const amt = Math.max(0, Math.min(100, stabilization ?? 35)) / 100;
+    this.amt = amt;
+    // Map 0..100 into responsive One-Euro parameters
+    this.minCutoff = 4.2 - amt * 3.75;   // 4.2 Hz (raw) -> 0.45 Hz (steady calligraphy)
+    this.beta = 0.09 - amt * 0.072;      // velocity sensitivity (keeps fast turns crisp!)
+    this.dCutoff = 1.0;
+  }
+
+  reset() {
+    this.xPrev = null;
+    this.yPrev = null;
+    this.dxPrev = 0;
+    this.dyPrev = 0;
+    this.pPrev = null;
+    this.tPrev = null;
+  }
+
+  alpha(cutoff, dt) {
+    const tau = 1.0 / (2 * Math.PI * Math.max(0.05, cutoff));
+    return 1.0 / (1.0 + tau / Math.max(0.001, dt));
+  }
+
+  filter(x, y, p, tMs) {
+    if (this.amt <= 0.02 || this.xPrev === null) {
+      this.xPrev = x;
+      this.yPrev = y;
+      this.pPrev = p;
+      this.tPrev = tMs;
+      return { x, y, p };
+    }
+    const dt = Math.max(0.002, Math.min(0.08, (tMs - this.tPrev) / 1000));
+    const dx = (x - this.xPrev) / dt;
+    const dy = (y - this.yPrev) / dt;
+    const aD = this.alpha(this.dCutoff, dt);
+    const edx = this.dxPrev + aD * (dx - this.dxPrev);
+    const edy = this.dyPrev + aD * (dy - this.dyPrev);
+    const speed = Math.hypot(edx, edy);
+
+    // Boost cutoff aggressively during quick strokes & sharp corners (scaled down for tablet units)
+    const cutoff = this.minCutoff + this.beta * (speed * 0.25);
+    const a = this.alpha(cutoff, dt);
+
+    const sx = this.xPrev + a * (x - this.xPrev);
+    const sy = this.yPrev + a * (y - this.yPrev);
+    // Gentle pressure stabilization to avoid width bumps
+    const sp = this.pPrev === null ? p : this.pPrev * 0.35 + p * 0.65;
+
+    this.xPrev = sx;
+    this.yPrev = sy;
+    this.dxPrev = edx;
+    this.dyPrev = edy;
+    this.pPrev = sp;
+    this.tPrev = tMs;
+    return { x: sx, y: sy, p: sp };
+  }
+}
+
+/**
+ * Corner-preserving post-stroke smoothing:
+ * Smooths gentle handwriting curves & eliminates jitter WITHOUT rounding sharp letter peaks (A, M, v, k, z).
  * @param {Array<{x:number,y:number,p:number,t?:number}>} points
  * @param {number} stabilization 0..100 (0 = raw, 35 = natural, 75+ = silky calligraphy)
  */
@@ -39,38 +109,55 @@ export function simplifyAndSmooth(points, stabilization = 35) {
   const amt = Math.max(0, Math.min(100, stabilization ?? 35)) / 100;
   if (amt <= 0.02) return points;
 
-  const minStep = 0.6 + amt * 1.4;
-  const blend = 0.1 + amt * 0.42;
+  // Step 1: Remove redundant micro-jitter points while always keeping sharp corners & endpoints
+  const minStep = 0.55 + amt * 1.15;
   const filtered = [points[0]];
-  for (let i = 1; i < points.length; i++) {
+  for (let i = 1; i < points.length - 1; i++) {
     const prev = filtered[filtered.length - 1];
     const curr = points[i];
+    const next = points[i + 1];
     const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-    if (dist >= minStep || i === points.length - 1) {
+    const v1x = curr.x - prev.x, v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x, v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+    const cosAng = l1 > 0.01 && l2 > 0.01 ? (v1x * v2x + v1y * v2y) / (l1 * l2) : 1;
+    // Keep point if far enough OR if it forms a sharp corner (< ~118° interior angle)
+    if (dist >= minStep || cosAng < 0.5) {
       filtered.push({
-        x: prev.x * blend + curr.x * (1 - blend),
-        y: prev.y * blend + curr.y * (1 - blend),
-        p: (prev.p ?? 0.5) * 0.28 + (curr.p ?? 0.5) * 0.72,
+        x: curr.x,
+        y: curr.y,
+        p: (prev.p ?? 0.5) * 0.25 + (curr.p ?? 0.5) * 0.75,
         t: curr.t
       });
     }
   }
+  filtered.push(points[points.length - 1]);
 
-  // Extra gentle Laplacian smoothing passes for higher stabilization settings
-  const passes = amt >= 0.75 ? 3 : amt >= 0.45 ? 2 : amt >= 0.18 ? 1 : 0;
+  // Step 2: Corner-preserving weighted Laplacian passes
+  const passes = amt >= 0.72 ? 3 : amt >= 0.35 ? 2 : 1;
   let result = filtered;
   for (let pass = 0; pass < passes; pass++) {
     if (result.length < 3) break;
     const next = [result[0]];
-    const w = 0.18 + amt * 0.16;
+    const maxW = 0.14 + amt * 0.17;
     for (let i = 1; i < result.length - 1; i++) {
       const a = result[i - 1];
       const b = result[i];
       const c = result[i + 1];
+      const v1x = b.x - a.x, v1y = b.y - a.y;
+      const v2x = c.x - b.x, v2y = c.y - b.y;
+      const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      const cosAng = l1 > 0.01 && l2 > 0.01 ? (v1x * v2x + v1y * v2y) / (l1 * l2) : 1;
+
+      // Preserve sharp corners! Full smoothing on gentle curves (cosAng ~ 1), near-zero on peaks (cosAng < 0.5)
+      const cornerFactor = cosAng <= 0.35 ? 0.05 : cosAng >= 0.85 ? 1.0 : (cosAng - 0.35) / 0.5;
+      const w = maxW * cornerFactor;
+      const sp = (a.p ?? 0.5) * 0.16 + (b.p ?? 0.5) * 0.68 + (c.p ?? 0.5) * 0.16;
       next.push({
         ...b,
         x: b.x * (1 - 2 * w) + (a.x + c.x) * w,
-        y: b.y * (1 - 2 * w) + (a.y + c.y) * w
+        y: b.y * (1 - 2 * w) + (a.y + c.y) * w,
+        p: sp
       });
     }
     next.push(result[result.length - 1]);
@@ -247,6 +334,20 @@ function drawVariableWidthStroke(ctx, pts, baseSize, style, fillStyle, taperScal
   let lastNx = 0;
   let lastNy = -1;
 
+  // Detect if hardware pressure is actually varying; if constant (mouse/passive stylus),
+  // apply subtle graceful velocity modulation so handwriting looks like natural pen ink!
+  let hasRealPressure = false;
+  if (n > 3 && style !== 'ballpoint') {
+    const p0 = pts[0].p ?? 0.5;
+    for (let i = 1; i < n; i++) {
+      if (Math.abs((pts[i].p ?? 0.5) - p0) > 0.04) {
+        hasRealPressure = true;
+        break;
+      }
+    }
+  }
+  let simP = 0.52;
+
   for (let i = 0; i < n; i++) {
     const p0 = pts[Math.max(0, i - 1)];
     const p1 = pts[Math.min(n - 1, i + 1)];
@@ -262,14 +363,27 @@ function drawVariableWidthStroke(ctx, pts, baseSize, style, fillStyle, taperScal
       lastNy = ny;
     }
 
+    let effP = pts[i].p ?? 0.5;
+    if (!hasRealPressure && style !== 'ballpoint' && i > 0) {
+      const prev = pts[i - 1];
+      const segD = Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y);
+      const dt = Math.max(4, (pts[i].t && prev.t) ? pts[i].t - prev.t : 14);
+      const vel = segD / dt; // px/ms
+      // Slower deliberate downstrokes slightly fuller, faster flicks slightly finer
+      const targetP = Math.max(0.28, Math.min(0.76, 0.72 - vel * 0.24));
+      simP = simP * 0.72 + targetP * 0.28;
+      effP = simP;
+    }
+
     // Subtle start & end taper for fountain/brush feel
     let taper = 1;
     if (n > 5 && style !== 'ballpoint') {
-      if (i === 0) taper = 0.55;
-      else if (i === n - 1) taper = 0.45;
-      else if (i === n - 2) taper = 0.78;
+      if (i === 0) taper = 0.58;
+      else if (i === 1) taper = 0.84;
+      else if (i === n - 1) taper = 0.42;
+      else if (i === n - 2) taper = 0.76;
     }
-    const r = Math.max(0.55, pressureRadius(baseSize, pts[i].p ?? 0.5, style) * taper * taperScale);
+    const r = Math.max(0.55, pressureRadius(baseSize, effP, style) * taper * taperScale);
     leftPts.push({ x: pts[i].x + nx * r, y: pts[i].y + ny * r });
     rightPts.push({ x: pts[i].x - nx * r, y: pts[i].y - ny * r });
   }
