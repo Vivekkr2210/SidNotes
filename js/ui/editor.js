@@ -43,6 +43,8 @@ export class EditorView {
     this.zoom = 1;
     this.pageThumbs = new Map();
     this.drawerOpen = window.innerWidth > 900;
+    this.selectMode = false;
+    this.selectedPageIds = new Set();
 
     this.history = []; // [{ pageId, strokes, shapes, items }]
     this.redoStack = [];
@@ -281,19 +283,12 @@ export class EditorView {
 
     // Left Page Drawer
     this.pageListEl = el('div', { class: 'page-drawer-list' });
+    this.pageDrawerHeaderEl = el('div', { class: 'page-drawer-header' });
+    this.pageDrawerFooterEl = el('div', { class: 'page-drawer-footer' });
     this.pageDrawerEl = el('aside', { class: `page-drawer ${this.drawerOpen ? '' : 'collapsed'}` }, [
-      el('div', { class: 'page-drawer-header' }, [
-        el('span', { text: 'Pages' }),
-        el('button', { class: 'icon-btn sm', title: 'Add page', onclick: () => this.addPageAfterIndex(this.activeIndex) }, icon('pageAdd', 16))
-      ]),
+      this.pageDrawerHeaderEl,
       this.pageListEl,
-      el('div', { class: 'page-drawer-footer' }, [
-        el('button', {
-          class: 'btn btn-secondary btn-sm',
-          style: { width: '100%' },
-          onclick: () => this.addPageAfterIndex(this.pages.length - 1)
-        }, [icon('plus', 15), 'Add Page'])
-      ])
+      this.pageDrawerFooterEl
     ]);
 
     // Stable vertical document scroller (next page sits directly below previous page!)
@@ -587,22 +582,111 @@ export class EditorView {
     }
   }
 
+  togglePageSelectMode(force) {
+    const next = force !== undefined ? force : !this.selectMode;
+    this.selectMode = next && this.pages.length > 1;
+    if (!this.selectMode) this.selectedPageIds.clear();
+    this.renderPageDrawer();
+  }
+
+  renderPageDrawerChrome() {
+    if (!this.pageDrawerHeaderEl || !this.pageDrawerFooterEl) return;
+    this.pageDrawerHeaderEl.innerHTML = '';
+    this.pageDrawerFooterEl.innerHTML = '';
+
+    if (this.selectMode) {
+      this.pageDrawerHeaderEl.append(
+        el('span', { text: `${this.selectedPageIds.size} selected` }),
+        el('button', {
+          class: 'btn btn-ghost btn-sm',
+          style: { height: '26px', padding: '0 8px', fontSize: '11.5px' },
+          text: 'Cancel',
+          onclick: () => this.togglePageSelectMode(false)
+        })
+      );
+
+      const allSelected = this.selectedPageIds.size === this.pages.length;
+      const deleteCount = this.selectedPageIds.size;
+      const cannotDeleteAll = deleteCount >= this.pages.length;
+
+      this.pageDrawerFooterEl.append(
+        el('div', { class: 'page-select-bar-row' }, [
+          el('button', {
+            class: 'btn btn-secondary btn-sm',
+            style: { flex: '1', padding: '0 6px' },
+            text: allSelected ? 'Clear' : 'Select All',
+            onclick: () => {
+              if (allSelected) this.selectedPageIds.clear();
+              else this.pages.forEach((p) => this.selectedPageIds.add(p.id));
+              this.renderPageDrawer();
+            }
+          })
+        ]),
+        el('button', {
+          class: 'btn btn-danger btn-sm',
+          style: { width: '100%' },
+          disabled: deleteCount === 0 || cannotDeleteAll,
+          title: cannotDeleteAll ? 'At least 1 page must remain' : 'Delete selected pages',
+          onclick: () => this.deleteSelectedPages()
+        }, [icon('trash', 14), cannotDeleteAll ? 'Keep 1 page' : `Delete (${deleteCount})`])
+      );
+    } else {
+      this.pageDrawerHeaderEl.append(
+        el('span', { text: 'Pages' }),
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '2px' } }, [
+          this.pages.length > 1 ? el('button', {
+            class: 'btn btn-ghost btn-sm',
+            style: { height: '26px', padding: '0 7px', fontSize: '11.5px' },
+            title: 'Select multiple pages to delete',
+            text: 'Select',
+            onclick: () => this.togglePageSelectMode(true)
+          }) : null,
+          el('button', {
+            class: 'icon-btn sm',
+            style: { width: '28px', height: '28px' },
+            title: 'Add page',
+            onclick: () => this.addPageAfterIndex(this.activeIndex)
+          }, icon('pageAdd', 16))
+        ])
+      );
+
+      this.pageDrawerFooterEl.append(
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          style: { width: '100%' },
+          onclick: () => this.addPageAfterIndex(this.pages.length - 1)
+        }, [icon('plus', 15), 'Add Page'])
+      );
+    }
+  }
+
   renderPageDrawer() {
+    this.renderPageDrawerChrome();
     this.pageListEl.innerHTML = '';
     this.pages.forEach((p, idx) => {
       const thumbSrc = this.pageThumbs.get(p.id) || '';
       const ratio = `${p.width || 900} / ${p.height || 1200}`;
+      const isChecked = this.selectedPageIds.has(p.id);
       const item = el('div', {
-        class: `page-thumb-item ${idx === this.activeIndex ? 'active' : ''}`,
-        onclick: () => this.scrollToPage(idx)
+        class: `page-thumb-item ${idx === this.activeIndex && !this.selectMode ? 'active' : ''} ${this.selectMode && isChecked ? 'multi-selected' : ''}`,
+        onclick: () => {
+          if (this.selectMode) {
+            if (isChecked) this.selectedPageIds.delete(p.id);
+            else this.selectedPageIds.add(p.id);
+            this.renderPageDrawer();
+          } else {
+            this.scrollToPage(idx);
+          }
+        }
       }, [
+        this.selectMode ? el('div', { class: 'page-thumb-check' }, isChecked ? icon('check', 13, 3) : null) : null,
         el('div', {
           class: 'page-thumb-frame',
           style: { aspectRatio: ratio }
         }, [
           el('img', { 'data-thumb-id': p.id, src: thumbSrc, alt: `Page ${idx + 1}` })
         ]),
-        el('div', { class: 'page-thumb-actions' }, [
+        !this.selectMode ? el('div', { class: 'page-thumb-actions' }, [
           el('button', {
             class: 'page-thumb-act-btn',
             title: 'Duplicate page',
@@ -613,11 +697,54 @@ export class EditorView {
             title: 'Delete page',
             onclick: (e) => { e.stopPropagation(); this.removePage(idx); }
           }, icon('trash', 12)) : null
-        ]),
+        ]) : null,
         el('span', { class: 'page-thumb-num', text: `${idx + 1}` })
       ]);
       this.pageListEl.appendChild(item);
     });
+  }
+
+  async deleteSelectedPages() {
+    const count = this.selectedPageIds.size;
+    if (!count) return;
+    if (count >= this.pages.length) {
+      showToast('Keep at least 1 page in the notebook', 'error');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: `Delete ${count} Selected Page${count === 1 ? '' : 's'}?`,
+      message: 'The selected pages and all their drawings/media will be permanently removed from this notebook.',
+      confirmLabel: `Delete ${count} Page${count === 1 ? '' : 's'}`,
+      danger: true
+    });
+    if (!ok) return;
+
+    const toRemoveIds = new Set(this.selectedPageIds);
+    const nextPages = [];
+    const nextCtrls = [];
+    for (let i = 0; i < this.pages.length; i++) {
+      const p = this.pages[i];
+      const c = this.controllers[i];
+      if (toRemoveIds.has(p.id)) {
+        c?.destroy();
+        await deletePage(p.id);
+        this.pageThumbs.delete(p.id);
+      } else {
+        nextPages.push(p);
+        nextCtrls.push(c);
+      }
+    }
+    this.pages = nextPages;
+    this.controllers = nextCtrls;
+    this.selectedPageIds.clear();
+    this.selectMode = false;
+    this.activeIndex = Math.min(this.activeIndex, this.pages.length - 1);
+    await this.persistNoteMeta();
+    await this.refreshThumbForPage(0, true);
+    syncManager.schedulePush();
+    this.updatePageLabels();
+    this.renderPageDrawer();
+    showToast(`Deleted ${count} page${count === 1 ? '' : 's'}`, 'info');
   }
 
   async addPageAfterIndex(afterIdx, tplOpts = null) {
@@ -973,7 +1100,16 @@ export class EditorView {
           closePopover();
           await this.removePage(this.activeIndex);
         }
-      }, [icon('trash', 16), `Delete Page ${this.activeIndex + 1}`]) : null
+      }, [icon('trash', 16), `Delete Page ${this.activeIndex + 1}`]) : null,
+      this.pages.length > 1 ? el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          this.drawerOpen = true;
+          this.pageDrawerEl.classList.remove('collapsed');
+          this.togglePageSelectMode(true);
+        }
+      }, [icon('pages', 16), 'Select / Delete Multiple Pages']) : null
     ];
     openPopover(anchor, el('div', { class: 'menu-list' }, items), { align: 'right' });
   }

@@ -258,6 +258,42 @@
 .page-drawer-footer {
   padding: 10px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.page-thumb-item.multi-selected {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.page-thumb-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  z-index: 4;
+}
+
+.page-thumb-item.multi-selected .page-thumb-check {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.page-select-bar-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 /* Canvas Viewport Stage — Rock-solid vertical scrollable document stack */
