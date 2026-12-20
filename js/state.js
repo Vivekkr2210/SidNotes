@@ -9,6 +9,10 @@ export const DEFAULT_HIGHLIGHT_PALETTE = [
   '#FDE047', '#86EFAC', '#93C5FD', '#F9A8D4', '#FDBA74', '#C4B5FD'
 ];
 
+export const DEFAULT_LASER_PALETTE = [
+  '#FF2D55', '#00E5FF', '#39FF14', '#BF5AF2', '#FF9F0A'
+];
+
 export const FOLDER_COLORS = [
   '#3B6EF5', '#8B5CF6', '#0D9488', '#16A34A', '#D97706', '#DC2626', '#EC4899', '#64748B'
 ];
@@ -70,8 +74,9 @@ export const store = {
   notes: [],
   currentNoteId: null,
   tool: structuredClone(defaultToolState),
-  colorFavorites: [...DEFAULT_COLOR_PALETTE],
+  colorFavorites: ['#111827', '#3B6EF5', '#DC2626', ...DEFAULT_COLOR_PALETTE.slice(3)],
   highlighterFavorites: [...DEFAULT_HIGHLIGHT_PALETTE],
+  laserFavorites: [...DEFAULT_LASER_PALETTE],
 
   on(event, fn) {
     if (!listeners.has(event)) listeners.set(event, new Set());
@@ -93,6 +98,9 @@ export const store = {
     if (prefs.toolbarPosition) this.toolbarPosition = prefs.toolbarPosition;
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
+    if (Array.isArray(prefs.colorFavorites) && prefs.colorFavorites.length >= 3) this.colorFavorites = prefs.colorFavorites;
+    if (Array.isArray(prefs.highlighterFavorites) && prefs.highlighterFavorites.length >= 3) this.highlighterFavorites = prefs.highlighterFavorites;
+    if (Array.isArray(prefs.laserFavorites) && prefs.laserFavorites.length >= 3) this.laserFavorites = prefs.laserFavorites;
     if (prefs.tool) {
       this.tool = {
         ...structuredClone(defaultToolState),
@@ -130,6 +138,14 @@ export const store = {
   async saveTool() {
     await setPref('tool', this.tool);
     this.emit('tool', this.tool);
+  },
+
+  async saveFavorites() {
+    await Promise.all([
+      setPref('colorFavorites', this.colorFavorites),
+      setPref('highlighterFavorites', this.highlighterFavorites),
+      setPref('laserFavorites', this.laserFavorites)
+    ]);
   }
 };
 

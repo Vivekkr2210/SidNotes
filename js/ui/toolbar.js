@@ -151,11 +151,13 @@ export class FloatingToolbar {
           : t.activeTool === 'laser' ? t.laser.color
             : t.pen.color;
 
-    const palette = t.activeTool === 'highlighter'
-      ? store.highlighterFavorites.slice(0, 3)
+    const favKey = t.activeTool === 'highlighter'
+      ? 'highlighterFavorites'
       : t.activeTool === 'laser'
-        ? LASER_COLORS.slice(0, 3)
-        : ['#111827', '#3B6EF5', '#DC2626'];
+        ? 'laserFavorites'
+        : 'colorFavorites';
+    const favList = store[favKey] || ['#111827', '#3B6EF5', '#DC2626'];
+    const palette = favList.slice(0, 3);
 
     const setActiveColor = (c) => {
       if (t.activeTool === 'highlighter') t.highlighter.color = c;
@@ -167,7 +169,50 @@ export class FloatingToolbar {
       this.render();
     };
 
-    // Dedicated Color Wheel button directly on toolbar!
+    const editSlotColor = (anchor, slotIdx) => {
+      const current = favList[slotIdx];
+      const presets = t.activeTool === 'highlighter'
+        ? store.highlighterFavorites
+        : t.activeTool === 'laser'
+          ? LASER_COLORS
+          : ['#111827', '#3B6EF5', '#DC2626', '#16A34A', '#7C3AED', '#D97706', '#0D9488', '#EC4899'];
+
+      const applySlot = (hex) => {
+        favList[slotIdx] = hex;
+        store.saveFavorites();
+        setActiveColor(hex);
+      };
+
+      const swatchRow = el('div', { class: 'swatch-grid' }, presets.map((pc) => el('button', {
+        class: `swatch ${current.toLowerCase() === pc.toLowerCase() ? 'active' : ''}`,
+        style: { background: pc },
+        onclick: () => { applySlot(pc); closePopover(); }
+      })));
+
+      const wheel = createColorWheel({
+        value: current,
+        size: 152,
+        onChange: (hex) => {
+          favList[slotIdx] = hex;
+          store.saveFavorites();
+          if (t.activeTool === 'highlighter') t.highlighter.color = hex;
+          else if (t.activeTool === 'pencil') t.pencil.color = hex;
+          else if (t.activeTool === 'shape') t.shape.color = hex;
+          else if (t.activeTool === 'laser') t.laser.color = hex;
+          else t.pen.color = hex;
+          store.saveTool();
+          this.render();
+        }
+      });
+
+      openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '220px' } }, [
+        el('span', { class: 'field-label', text: `Customize Color Slot ${slotIdx + 1}` }),
+        swatchRow,
+        wheel
+      ]), this.popoverOpts);
+    };
+
+    // Dedicated Color Wheel button directly on toolbar (4th slot)!
     const wheelBtn = el('button', {
       class: 'tool-btn',
       title: 'Color wheel (pick any color)',
@@ -186,12 +231,31 @@ export class FloatingToolbar {
     ]);
 
     const quickColors = el('div', { class: 'quick-colors' }, [
-      ...palette.map((c) => el('button', {
-        class: `q-color ${activeColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}`,
-        style: { background: c },
-        title: `Color ${c}`,
-        onclick: () => setActiveColor(c)
-      })),
+      ...palette.map((c, idx) => {
+        const isAct = activeColor.toLowerCase() === c.toLowerCase();
+        const btn = el('button', {
+          class: `q-color ${isAct ? 'active' : ''}`,
+          style: { background: c },
+          title: `Color slot ${idx + 1} (${c}) — tap again or right-click to change`,
+          onclick: () => {
+            if (isAct) editSlotColor(btn, idx);
+            else setActiveColor(c);
+          },
+          oncontextmenu: (e) => {
+            e.preventDefault();
+            editSlotColor(btn, idx);
+          }
+        });
+        // Long-press support for touch/stylus on tablets!
+        let lpTimer = null;
+        btn.addEventListener('pointerdown', () => {
+          lpTimer = setTimeout(() => { editSlotColor(btn, idx); }, 480);
+        });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => {
+          btn.addEventListener(ev, () => clearTimeout(lpTimer));
+        });
+        return btn;
+      }),
       wheelBtn
     ]);
 
