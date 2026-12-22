@@ -56,8 +56,12 @@ export class EditorView {
     this.audioDrawer = null;
     this.pendingDirtyPages = new Set();
 
-    this.debouncedSave = debounce(() => this.persistDirtyPages(), 380);
-    this.debouncedThumb = debounce(() => this.refreshThumbForPage(this.activeIndex), 700);
+    this.debouncedSave = debounce(() => this.persistDirtyPages(), 850);
+    this.debouncedThumb = debounce(() => {
+      const run = () => this.refreshThumbForPage(this.activeIndex);
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2500 });
+      else run();
+    }, 2200);
   }
 
   get currentPage() {
@@ -307,8 +311,42 @@ export class EditorView {
     this.scrollerEl = el('div', { class: 'doc-scroller' }, [this.docColumnEl, this.addPageBottomBtn]);
     this.stageEl = el('div', { class: 'canvas-stage' }, this.scrollerEl);
 
-    // Floating Lasso Selection Bar (positioned fixed relative to stage)
+    // Floating Lasso Selection Bar (includes "Edit Shape" when shapes are inside the lasso!)
+    this.lassoEditShapeBtn = el('button', {
+      class: 'hidden',
+      title: 'Edit shape (8 resize handles, rotate, fill, border, layer)',
+      onclick: () => {
+        const ctrl = this.activeSelectionCtrl;
+        if (!ctrl?.selection?.shapeIds?.size) return;
+        const firstShapeId = [...ctrl.selection.shapeIds][0];
+        ctrl.clearSelection();
+        store.tool.activeTool = 'shape';
+        store.saveTool();
+        this.toolbar?.render();
+        ctrl.syncTouchAction();
+        ctrl.selectShape(firstShapeId);
+      }
+    }, [icon('edit', 14), 'Edit Shape']);
+
+    // Note: Do NOT switch activeTool to 'text' — keep user's tool as-is so tapping outside never creates stray text boxes!
+    this.lassoEditTableBtn = el('button', {
+      class: 'hidden',
+      title: 'Edit table (move, resize width/height, edit cells, add/remove rows & cols)',
+      onclick: () => {
+        const ctrl = this.activeSelectionCtrl;
+        if (!ctrl?.selection?.itemIds?.size) return;
+        const tbl = ctrl.page.items.find((it) => ctrl.selection.itemIds.has(it.id) && it.type === 'table');
+        if (!tbl) return;
+        ctrl.clearSelection();
+        ctrl.syncTouchAction();
+        ctrl.mediaLayer.selectItem(tbl.id);
+        showToast('Table selected — drag Move, resize edges, or tap outside to finish', 'info', 2200);
+      }
+    }, [icon('table', 14), 'Edit Table']);
+
     this.lassoBar = el('div', { class: 'lasso-bar hidden' }, [
+      this.lassoEditShapeBtn,
+      this.lassoEditTableBtn,
       el('button', {
         title: 'Convert selected handwriting to text',
         onclick: () => this.convertHandwriting(true)
@@ -361,8 +399,13 @@ export class EditorView {
         this.currentCtrl?.syncTouchAction();
       },
       onInsertTable: (rows, cols) => {
+        // Keep active tool as Pen (or whatever user chose) — NEVER force Text Box tool!
+        // Table stays selected in editing overlay until you tap outside or start drawing.
+        this.currentCtrl?.clearSelection();
+        this.currentCtrl?.clearShapeSelection();
         this.currentCtrl?.mediaLayer.addTableItem(rows, cols);
         this.currentCtrl?.syncTouchAction();
+        showToast('Table inserted — drag Move / resize edges, or tap outside to write on it', 'info', 2500);
       },
       onToggleAudio: () => this.audioDrawer?.toggle(),
       onToolChange: () => {
@@ -426,6 +469,7 @@ export class EditorView {
         }
       },
       onBeforeMutate: (ctrl) => this.pushSnapshot(ctrl.page),
+      onStrokeAdded: (ctrl, stroke) => this.pushStrokeDelta(ctrl.page, stroke),
       onChange: (ctrl) => this.markDirty(ctrl.page),
       onSelectionChange: (rect, ctrl) => this.updateLassoBar(rect, ctrl),
       onShapeSelectionChange: (rect, shape, ctrl) => this.updateShapeBar(rect, shape, ctrl),
@@ -434,9 +478,17 @@ export class EditorView {
     });
   }
 
-  // Undo / Redo across pages
+  // Undo / Redo across pages (O(1) zero-clone deltas for strokes + full snapshots for bulk ops!)
+  pushStrokeDelta(page, stroke) {
+    this.history.push({ kind: 'addStroke', pageId: page.id, strokeId: stroke.id, stroke });
+    if (this.history.length > MAX_HISTORY) this.history.shift();
+    this.redoStack = [];
+    this.emitHistory();
+  }
+
   pushSnapshot(page) {
     this.history.push({
+      kind: 'snapshot',
       pageId: page.id,
       strokes: deepClone(page.strokes || []),
       shapes: deepClone(page.shapes || []),
@@ -452,7 +504,19 @@ export class EditorView {
     const prev = this.history.pop();
     const ctrl = this.controllers.find((c) => c.page.id === prev.pageId);
     if (!ctrl) return false;
+
+    if (prev.kind === 'addStroke') {
+      const idx = ctrl.page.strokes.findIndex((s) => s.id === prev.strokeId);
+      const removed = idx >= 0 ? ctrl.page.strokes.splice(idx, 1)[0] : prev.stroke;
+      this.redoStack.push({ kind: 'addStroke', pageId: ctrl.page.id, strokeId: prev.strokeId, stroke: removed });
+      ctrl.redrawInk();
+      this.markDirty(ctrl.page);
+      this.emitHistory();
+      return true;
+    }
+
     this.redoStack.push({
+      kind: 'snapshot',
       pageId: ctrl.page.id,
       strokes: deepClone(ctrl.page.strokes || []),
       shapes: deepClone(ctrl.page.shapes || []),
@@ -475,7 +539,18 @@ export class EditorView {
     const next = this.redoStack.pop();
     const ctrl = this.controllers.find((c) => c.page.id === next.pageId);
     if (!ctrl) return false;
+
+    if (next.kind === 'addStroke') {
+      ctrl.page.strokes.push(next.stroke);
+      this.history.push({ kind: 'addStroke', pageId: ctrl.page.id, strokeId: next.strokeId, stroke: next.stroke });
+      ctrl.appendStrokeToInk(next.stroke);
+      this.markDirty(ctrl.page);
+      this.emitHistory();
+      return true;
+    }
+
     this.history.push({
+      kind: 'snapshot',
       pageId: ctrl.page.id,
       strokes: deepClone(ctrl.page.strokes || []),
       shapes: deepClone(ctrl.page.shapes || []),
@@ -526,8 +601,16 @@ export class EditorView {
       return;
     }
     this.activeSelectionCtrl = ctrl;
+    const hasShapes = !!(ctrl?.selection?.shapeIds?.size);
+    const hasTables = !!(ctrl?.selection?.itemIds?.size && ctrl.page.items.some((it) => ctrl.selection.itemIds.has(it.id) && it.type === 'table'));
+    if (this.lassoEditShapeBtn) {
+      this.lassoEditShapeBtn.classList.toggle('hidden', !hasShapes);
+    }
+    if (this.lassoEditTableBtn) {
+      this.lassoEditTableBtn.classList.toggle('hidden', !hasTables);
+    }
     const sr = this.stageEl.getBoundingClientRect();
-    const left = Math.max(120, Math.min(sr.width - 120, rect.clientCenterX - sr.left));
+    const left = Math.max(150, Math.min(sr.width - 150, rect.clientCenterX - sr.left));
     const top = Math.max(54, rect.clientTop - sr.top - 12);
     this.lassoBar.style.left = `${left}px`;
     this.lassoBar.style.top = `${top}px`;

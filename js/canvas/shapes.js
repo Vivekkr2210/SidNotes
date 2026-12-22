@@ -293,3 +293,194 @@ export function recognizeFreehandShape(pts, color, size) {
   }
   return null;
 }
+
+/**
+ * Samples a straight segment every ~step px for precise partial erasing.
+ */
+function sampleSeg(x1, y1, x2, y2, step = 3) {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  const n = Math.max(1, Math.ceil(dist / step));
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    out.push({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t, p: 0.5 });
+  }
+  return out;
+}
+
+function samplePolyline(vertices, closed = false, step = 3) {
+  const pts = [];
+  for (let i = 0; i < vertices.length - 1; i++) {
+    const seg = sampleSeg(vertices[i][0], vertices[i][1], vertices[i + 1][0], vertices[i + 1][1], step);
+    if (i > 0) seg.shift();
+    pts.push(...seg);
+  }
+  if (closed && vertices.length >= 2) {
+    const a = vertices[vertices.length - 1];
+    const b = vertices[0];
+    const seg = sampleSeg(a[0], a[1], b[0], b[1], step);
+    seg.shift();
+    pts.push(...seg);
+  }
+  return pts;
+}
+
+function rotatePts(pts, cx, cy, rotation) {
+  if (!rotation) return pts;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return pts.map((pt) => {
+    const dx = pt.x - cx;
+    const dy = pt.y - cy;
+    return { ...pt, x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+  });
+}
+
+/**
+ * Converts any of the 18 geometric shapes into dense vector polyline stroke(s)
+ * so the Area Eraser can erase ONLY the exact spot touched without deleting the whole shape!
+ */
+export function shapeToOutlineStrokes(sh) {
+  const {
+    id, shape, x1, y1, x2, y2,
+    color = '#3B6EF5', size = 3, opacity = 1,
+    lineType = 'solid', rotation = 0, cornerRadius = 16
+  } = sh;
+
+  const left = Math.min(x1, x2);
+  const top = Math.min(y1, y2);
+  const w = Math.abs(x2 - x1);
+  const h = Math.abs(y2 - y1);
+  const cx = left + w / 2;
+  const cy = top + h / 2;
+  const step = 3;
+  const paths = [];
+
+  const arrowHead = (fx, fy, tx, ty) => {
+    const ang = Math.atan2(ty - fy, tx - fx);
+    const hl = Math.max(12, size * 4.2);
+    paths.push(sampleSeg(tx, ty, tx - hl * Math.cos(ang - Math.PI / 6), ty - hl * Math.sin(ang - Math.PI / 6), step));
+    paths.push(sampleSeg(tx, ty, tx - hl * Math.cos(ang + Math.PI / 6), ty - hl * Math.sin(ang + Math.PI / 6), step));
+  };
+
+  if (shape === 'line') {
+    paths.push(sampleSeg(x1, y1, x2, y2, step));
+  } else if (shape === 'arrow' || shape === 'darrow') {
+    paths.push(sampleSeg(x1, y1, x2, y2, step));
+    arrowHead(x1, y1, x2, y2);
+    if (shape === 'darrow') arrowHead(x2, y2, x1, y1);
+  } else if (shape === 'curvedArrow') {
+    const cpx = x1 + (x2 - x1) * 0.15;
+    const cpy = y2 + (y1 - y2) * 0.85;
+    const n = Math.max(24, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 3));
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const mt = 1 - t;
+      pts.push({
+        x: mt * mt * x1 + 2 * mt * t * cpx + t * t * x2,
+        y: mt * mt * y1 + 2 * mt * t * cpy + t * t * y2,
+        p: 0.5
+      });
+    }
+    paths.push(pts);
+    arrowHead(cpx, cpy, x2, y2);
+  } else if (shape === 'elbow') {
+    const midX = x1 + (x2 - x1) * 0.5;
+    paths.push(samplePolyline([[x1, y1], [midX, y1], [midX, y2], [x2, y2]], false, step));
+    arrowHead(midX, y2, x2, y2);
+  } else if (shape === 'rect') {
+    paths.push(samplePolyline([[left, top], [left + w, top], [left + w, top + h], [left, top + h]], true, step));
+  } else if (shape === 'roundRect') {
+    const r = Math.min(cornerRadius, w * 0.45, h * 0.45);
+    const verts = [];
+    const arc = (acx, acy, a0, a1) => {
+      for (let i = 0; i <= 8; i++) {
+        const a = a0 + (a1 - a0) * (i / 8);
+        verts.push([acx + Math.cos(a) * r, acy + Math.sin(a) * r]);
+      }
+    };
+    arc(left + w - r, top + r, -Math.PI / 2, 0);
+    arc(left + w - r, top + h - r, 0, Math.PI / 2);
+    arc(left + r, top + h - r, Math.PI / 2, Math.PI);
+    arc(left + r, top + r, Math.PI, Math.PI * 1.5);
+    paths.push(samplePolyline(verts, true, step));
+  } else if (shape === 'circle') {
+    const rx = Math.max(1, w / 2);
+    const ry = Math.max(1, h / 2);
+    const approx = Math.PI * (rx + ry);
+    const n = Math.max(36, Math.ceil(approx / step));
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      pts.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry, p: 0.5 });
+    }
+    paths.push(pts);
+  } else if (shape === 'triangle') {
+    paths.push(samplePolyline([[cx, top], [left + w, top + h], [left, top + h]], true, step));
+  } else if (shape === 'rightTriangle') {
+    paths.push(samplePolyline([[left, top], [left + w, top + h], [left, top + h]], true, step));
+  } else if (shape === 'diamond') {
+    paths.push(samplePolyline([[cx, top], [left + w, cy], [cx, top + h], [left, cy]], true, step));
+  } else if (shape === 'pentagon' || shape === 'hexagon') {
+    const sides = shape === 'pentagon' ? 5 : 6;
+    const verts = [];
+    for (let i = 0; i < sides; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / sides;
+      verts.push([cx + Math.cos(a) * (w / 2), cy + Math.sin(a) * (h / 2)]);
+    }
+    paths.push(samplePolyline(verts, true, step));
+  } else if (shape === 'parallelogram') {
+    const skew = Math.min(w * 0.22, 48);
+    paths.push(samplePolyline([[left + skew, top], [left + w, top], [left + w - skew, top + h], [left, top + h]], true, step));
+  } else if (shape === 'trapezoid') {
+    const inset = Math.min(w * 0.2, 54);
+    paths.push(samplePolyline([[left + inset, top], [left + w - inset, top], [left + w, top + h], [left, top + h]], true, step));
+  } else if (shape === 'star') {
+    const verts = [];
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rx = (i % 2 === 0 ? 1 : 0.44) * (w / 2);
+      const ry = (i % 2 === 0 ? 1 : 0.44) * (h / 2);
+      verts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+    }
+    paths.push(samplePolyline(verts, true, step));
+  } else if (shape === 'heart') {
+    const topY = top + h * 0.28;
+    const sampleBezier = (p0, p1, p2, p3, segs = 32) => {
+      const out = [];
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs, mt = 1 - t;
+        out.push({
+          x: mt * mt * mt * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t * t * t * p3[0],
+          y: mt * mt * mt * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t * t * t * p3[1],
+          p: 0.5
+        });
+      }
+      return out;
+    };
+    const leftArc = sampleBezier([cx, top + h * 0.94], [left - w * 0.08, top + h * 0.56], [left + w * 0.08, top - h * 0.06], [cx, topY]);
+    const rightArc = sampleBezier([cx, topY], [left + w * 0.92, top - h * 0.06], [left + w * 1.08, top + h * 0.56], [cx, top + h * 0.94]);
+    rightArc.shift();
+    paths.push([...leftArc, ...rightArc]);
+  } else if (shape === 'callout') {
+    const bodyH = h * 0.78;
+    const tailX = left + Math.min(w * 0.28, 48);
+    paths.push(samplePolyline([
+      [left, top], [left + w, top], [left + w, top + bodyH],
+      [tailX + 20, top + bodyH], [tailX - 4, top + h], [tailX, top + bodyH],
+      [left, top + bodyH]
+    ], true, step));
+  }
+
+  return paths.map((pts, idx) => ({
+    id: `${id}_p${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    tool: 'pen',
+    style: 'ballpoint',
+    lineType,
+    color,
+    size,
+    opacity,
+    points: rotatePts(pts, cx, cy, rotation)
+  }));
+}

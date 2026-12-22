@@ -434,9 +434,9 @@ export class FloatingToolbar {
     const presetRow = el('div', { style: { display: 'flex', gap: '5px', flexWrap: 'wrap' } });
     const presets = [
       { label: 'Raw', val: 0 },
-      { label: 'Natural', val: 35 },
-      { label: 'Neat Print', val: 60 },
-      { label: 'Calligraphy', val: 85 }
+      { label: 'Crisp', val: 15 },
+      { label: 'Balanced', val: 40 },
+      { label: 'Smooth', val: 75 }
     ];
     const renderPresets = () => {
       presetRow.innerHTML = '';
@@ -628,7 +628,7 @@ export class FloatingToolbar {
     const modes = el('div', { class: 'pen-style-grid' });
     const renderModes = () => {
       modes.innerHTML = '';
-      for (const m of [{ id: 'stroke', label: 'Stroke Eraser' }, { id: 'area', label: 'Area Eraser' }]) {
+      for (const m of [{ id: 'area', label: 'Partial (Area)' }, { id: 'stroke', label: 'Whole Stroke' }]) {
         modes.appendChild(el('button', {
           class: `pen-style-btn ${er.mode === m.id ? 'active' : ''}`,
           text: m.label,

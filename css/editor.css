@@ -454,25 +454,44 @@
   will-change: transform;
 }
 
-#canvas-bg {
+.canvas-bg, #canvas-bg {
   z-index: 1;
 }
 
-#canvas-ink {
-  z-index: 2;
-}
-
-/* Rich Media DOM Overlay (text boxes, images, stickers) */
 .media-layer {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 2;
   pointer-events: none;
   overflow: visible;
 }
 
-.media-layer.interactive .media-item {
+/* Bring media layer above ink ONLY while actively editing a selected table/item OR with Text tool;
+   while drawing with Pen/Highlighter/Pencil, ink sits cleanly ABOVE tables, text boxes & images! */
+.media-layer.interactive,
+.media-layer.editing {
+  z-index: 6;
+}
+
+.media-layer.interactive .media-item,
+.media-layer.editing .media-item.selected {
   pointer-events: auto;
+}
+
+.canvas-ink, #canvas-ink {
+  z-index: 3;
+}
+
+.canvas-live, #canvas-live {
+  z-index: 4;
+}
+
+.canvas-overlay, #canvas-overlay {
+  z-index: 5;
+}
+
+.canvas-laser, #canvas-laser {
+  z-index: 7;
 }
 
 .media-item {
@@ -541,11 +560,88 @@
   overflow: visible;
 }
 
+.sn-table-grid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
 .sn-table-cell {
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
   word-break: break-word;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  padding: 2px 7px;
+  outline: none;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sn-table-cell:focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  z-index: 1;
+}
+
+.media-handle-edge-e,
+.media-handle-edge-s {
+  position: absolute;
+  display: none;
+  z-index: 4;
+  background: var(--accent);
+  border: 1.5px solid #FFFFFF;
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.media-item.selected .media-handle-edge-e,
+.media-item.selected .media-handle-edge-s {
+  display: block;
+}
+
+.media-handle-edge-e {
+  right: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 30px;
+  cursor: ew-resize;
+}
+
+.media-handle-edge-s {
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.media-bar-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  height: 26px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.media-bar-move:active {
+  cursor: grabbing;
+  background: var(--accent);
 }
 
 /* Interactive Table Grid Picker */
@@ -808,7 +904,7 @@
 }
 
 .canvas-laser {
-  z-index: 6;
+  z-index: 7;
 }
 
 .tb-drag-handle {

@@ -115,8 +115,7 @@ export function hitTestShape(sh, x, y, radius = 12, allowInterior = false) {
     }
     return distToSegment(px, py, x1, y1, x2, y2) <= hitR;
   }
-  const hasFill = (sh.fillMode && sh.fillMode !== 'none') || (sh.fill && sh.fill !== 'none' && sh.fill !== 'transparent');
-  if (hasFill || allowInterior) {
+  if (allowInterior) {
     if (px >= left - hitR && px <= left + w + hitR && py >= top - hitR && py <= top + h + hitR) return true;
   }
   if (shape === 'circle') {
@@ -187,8 +186,23 @@ export function shapeInPolygon(sh, poly) {
 }
 
 export function itemInPolygon(item, poly) {
-  const cx = item.x + item.w / 2;
-  const cy = item.y + item.h / 2;
-  return pointInPolygon(cx, cy, poly);
+  if (!poly || poly.length < 3) return false;
+  const x1 = item.x;
+  const y1 = item.y;
+  const x2 = item.x + (item.w || 0);
+  const y2 = item.y + (item.h || 0);
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+
+  // Check center, all 4 corners, and all 4 edge midpoints (generous Samsung Notes selection!)
+  const samples = [
+    [cx, cy],
+    [x1, y1], [x2, y1], [x2, y2], [x1, y2],
+    [cx, y1], [cx, y2], [x1, cy], [x2, cy]
+  ];
+  if (samples.some(([px, py]) => pointInPolygon(px, py, poly))) return true;
+
+  // Also select if any lasso stroke vertex crossed inside the item's rectangle (e.g. circling a corner/cell)
+  return poly.some((p) => p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2);
 }
 

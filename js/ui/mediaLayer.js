@@ -21,11 +21,14 @@ export class MediaLayer {
     this.selectedId = null;
     this.urlCache = new Map(); // assetId -> objectURL
     this.activeDrag = null;
+    this.onSelectionChange = opts.onSelectionChange || (() => {});
 
     this._onStageDown = (e) => {
-      if (!e.target.closest('.media-item') && this.selectedId) {
+      if (!e.target.closest('.media-item') && !e.target.closest('.floating-toolbar, .popover-card, .lasso-bar') && this.selectedId) {
         this.selectedId = null;
+        this.layerEl.classList.remove('editing');
         this.render();
+        this.onSelectionChange(null);
       }
     };
     document.addEventListener('pointerdown', this._onStageDown);
@@ -39,7 +42,16 @@ export class MediaLayer {
 
   clearSelection() {
     this.selectedId = null;
+    this.layerEl.classList.remove('editing');
     this.render();
+    this.onSelectionChange(null);
+  }
+
+  selectItem(id) {
+    this.selectedId = id;
+    this.layerEl.classList.toggle('editing', !!id);
+    this.render();
+    this.onSelectionChange(id);
   }
 
   async resolveAssetUrl(assetId) {
@@ -104,8 +116,10 @@ export class MediaLayer {
     };
     page.items.push(item);
     this.selectedId = item.id;
+    this.layerEl.classList.add('editing');
     this.render();
     this.onChange();
+    this.onSelectionChange(item.id);
   }
 
   addStickerItem(svg, defaultW = 130, defaultH = 100) {
@@ -123,8 +137,10 @@ export class MediaLayer {
     };
     page.items.push(item);
     this.selectedId = item.id;
+    this.layerEl.classList.add('editing');
     this.render();
     this.onChange();
+    this.onSelectionChange(item.id);
   }
 
   addTableItem(rows = 3, cols = 3) {
@@ -150,16 +166,18 @@ export class MediaLayer {
       cells,
       headerRow: true,
       headerBg: 'rgba(59, 110, 245, 0.14)',
-      borderColor: '#94A3B8',
+      borderColor: '#64748B',
       borderWidth: 1.5,
-      bgColor: '#FFFFFF',
+      bgColor: 'transparent',
       textColor: '#1E293B',
       fontSize: 15
     };
     page.items.push(item);
     this.selectedId = item.id;
+    this.layerEl.classList.add('editing');
     this.render();
     this.onChange();
+    this.onSelectionChange(item.id);
   }
 
   render() {
@@ -238,15 +256,27 @@ export class MediaLayer {
       wrapper.insertAdjacentHTML('beforeend', item.svg || '');
       wrapper.appendChild(this.buildSimpleBar(item));
     } else if (item.type === 'table') {
-      wrapper.appendChild(this.buildTableContent(item));
-      wrapper.appendChild(this.buildTableBar(item));
+      wrapper.appendChild(this.buildTableContent(item, wrapper));
+      wrapper.appendChild(this.buildTableBar(item, wrapper));
+      // Independent edge resize handles (width-only and height-only!)
+      const handleE = el('div', { class: 'media-handle-edge-e', title: 'Resize width' });
+      handleE.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        this.startResize(e, item, wrapper, 'e');
+      });
+      const handleS = el('div', { class: 'media-handle-edge-s', title: 'Resize height' });
+      handleS.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        this.startResize(e, item, wrapper, 's');
+      });
+      wrapper.append(handleE, handleS);
     }
 
-    // Resize handle
+    // Corner resize handle (free width & height for table/text, aspect-ratio for image/sticker)
     const handle = el('div', { class: 'media-handle-resize', title: 'Resize' });
     handle.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      this.startResize(e, item, wrapper);
+      this.startResize(e, item, wrapper, 'se');
     });
     wrapper.appendChild(handle);
 
@@ -338,66 +368,103 @@ export class MediaLayer {
     return bar;
   }
 
-  buildTableContent(item) {
+  buildTableContent(item, wrapper) {
     const rows = Math.max(1, item.rows || 3);
     const cols = Math.max(1, item.cols || 3);
     const cells = item.cells || [];
-    const table = el('table', {
-      class: 'sn-table',
+    const bw = Math.max(1, item.borderWidth || 1.5);
+    const bc = item.borderColor || '#94A3B8';
+
+    // Use CSS Grid (NOT HTML <table>) so width & height resize 100% freely and independently!
+    const grid = el('div', {
+      class: 'sn-table-grid',
       style: {
-        width: '100%',
-        height: '100%',
-        borderCollapse: 'collapse',
-        tableLayout: 'fixed',
+        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
         background: item.bgColor || '#FFFFFF',
         color: item.textColor || '#1E293B',
-        fontSize: `${item.fontSize || 15}px`
+        fontSize: `${item.fontSize || 15}px`,
+        borderTop: `${bw}px solid ${bc}`,
+        borderLeft: `${bw}px solid ${bc}`
       }
     });
-    const tbody = el('tbody');
+
     for (let r = 0; r < rows; r++) {
-      const tr = el('tr');
       for (let c = 0; c < cols; c++) {
         const isHdr = item.headerRow !== false && r === 0;
-        const td = el('td', {
+        const cell = el('div', {
           class: 'sn-table-cell',
           contenteditable: 'true',
           spellcheck: 'false',
           style: {
-            border: `${item.borderWidth || 1.5}px solid ${item.borderColor || '#94A3B8'}`,
+            borderRight: `${bw}px solid ${bc}`,
+            borderBottom: `${bw}px solid ${bc}`,
             background: isHdr ? (item.headerBg || 'rgba(59, 110, 245, 0.14)') : 'transparent',
-            fontWeight: isHdr ? '700' : '400',
-            padding: '4px 7px',
-            verticalAlign: 'middle',
-            outline: 'none'
+            fontWeight: isHdr ? '700' : '400'
           }
         });
-        td.innerText = (cells[r] && cells[r][c]) || '';
-        td.addEventListener('pointerdown', (e) => {
-          // Allow selecting/editing cell text cleanly without dragging the table
-          if (this.selectedId === item.id) e.stopPropagation();
+        cell.innerText = (cells[r] && cells[r][c]) || '';
+
+        // Smart drag-vs-edit: dragging an unfocused cell (> 4px) moves the WHOLE table smoothly;
+        // simple tap focuses the cell to edit its text!
+        cell.addEventListener('pointerdown', (e) => {
+          if (document.activeElement === cell) {
+            e.stopPropagation();
+            return;
+          }
+          e.stopPropagation();
+          this.selectedId = item.id;
+          this.renderSelectionVisuals();
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const origX = item.x;
+          const origY = item.y;
+          const zoom = this.getZoom();
+          let dragging = false;
+
+          const onMove = (ev) => {
+            const dx = (ev.clientX - startX) / zoom;
+            const dy = (ev.clientY - startY) / zoom;
+            if (!dragging && Math.hypot(dx, dy) > 4) {
+              dragging = true;
+              this.onBeforeMutate();
+            }
+            if (dragging) {
+              item.x = Math.round(origX + dx);
+              item.y = Math.round(origY + dy);
+              wrapper.style.left = `${item.x}px`;
+              wrapper.style.top = `${item.y}px`;
+            }
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            if (dragging) this.onChange();
+            else cell.focus();
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
         });
-        td.addEventListener('focus', () => {
+
+        cell.addEventListener('focus', () => {
           if (this.selectedId !== item.id) {
             this.selectedId = item.id;
             this.renderSelectionVisuals();
           }
         });
-        td.addEventListener('input', () => {
+        cell.addEventListener('input', () => {
           if (!item.cells) item.cells = [];
           while (item.cells.length <= r) item.cells.push([]);
-          item.cells[r][c] = td.innerText;
+          item.cells[r][c] = cell.innerText;
           this.onChange();
         });
-        tr.appendChild(td);
+        grid.appendChild(cell);
       }
-      tbody.appendChild(tr);
     }
-    table.appendChild(tbody);
-    return table;
+    return grid;
   }
 
-  buildTableBar(item) {
+  buildTableBar(item, wrapper) {
     const syncCells = () => {
       if (!item.cells) item.cells = [];
       while (item.cells.length < item.rows) item.cells.push(Array(item.cols).fill(''));
@@ -409,7 +476,18 @@ export class MediaLayer {
       }
     };
 
+    const moveHandle = el('div', {
+      class: 'media-bar-move',
+      title: 'Drag to move table'
+    }, [icon('grip', 12), 'Move']);
+    moveHandle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.startDrag(e, item, wrapper);
+    });
+
     const bar = el('div', { class: 'media-item-bar' }, [
+      moveHandle,
       el('button', {
         class: 'media-bar-btn', title: 'Add row', text: '+R',
         onclick: (e) => {
@@ -459,6 +537,17 @@ export class MediaLayer {
           e.stopPropagation();
           this.onBeforeMutate();
           item.headerRow = item.headerRow === false;
+          this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: `media-bar-btn ${item.bgColor === '#FFFFFF' ? 'active' : ''}`,
+        title: 'Toggle transparent vs white table background',
+        text: item.bgColor === '#FFFFFF' ? 'Solid' : 'Clear',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.onBeforeMutate();
+          item.bgColor = item.bgColor === '#FFFFFF' ? 'transparent' : '#FFFFFF';
           this.render(); this.onChange();
         }
       }),
@@ -582,7 +671,7 @@ export class MediaLayer {
     window.addEventListener('pointerup', onUp);
   }
 
-  startResize(e, item, wrapper) {
+  startResize(e, item, wrapper, axis = 'se') {
     this.onBeforeMutate();
     const zoom = this.getZoom();
     const startX = e.clientX;
@@ -594,14 +683,23 @@ export class MediaLayer {
     const onMove = (ev) => {
       const dx = (ev.clientX - startX) / zoom;
       const dy = (ev.clientY - startY) / zoom;
-      const nextW = Math.max(60, Math.round(origW + dx));
-      item.w = nextW;
-      if (item.type === 'text' || item.type === 'table') {
-        item.h = Math.max(item.type === 'table' ? 48 : 38, Math.round(origH + dy));
+      if (item.type === 'table') {
+        if (axis === 'e' || axis === 'se') {
+          item.w = Math.max(100, Math.round(origW + dx));
+          wrapper.style.width = `${item.w}px`;
+        }
+        if (axis === 's' || axis === 'se') {
+          item.h = Math.max(44, Math.round(origH + dy));
+          wrapper.style.height = `${item.h}px`;
+        }
+      } else if (item.type === 'text') {
+        item.w = Math.max(60, Math.round(origW + dx));
+        item.h = Math.max(38, Math.round(origH + dy));
         wrapper.style.width = `${item.w}px`;
-        if (item.type === 'table') wrapper.style.height = `${item.h}px`;
-        else wrapper.style.minHeight = `${item.h}px`;
+        wrapper.style.minHeight = `${item.h}px`;
       } else {
+        const nextW = Math.max(60, Math.round(origW + dx));
+        item.w = nextW;
         item.h = Math.max(40, Math.round(nextW * aspect));
         wrapper.style.width = `${item.w}px`;
         wrapper.style.height = `${item.h}px`;

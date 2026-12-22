@@ -180,9 +180,11 @@ function drawTableItem(ctx, item) {
   const cells = item.cells || [];
 
   ctx.save();
-  // Base white fill so table reads clearly over lines/grid
-  ctx.fillStyle = item.bgColor || '#FFFFFF';
-  ctx.fillRect(x, y, w, h);
+  // Transparent by default so page lines/paper feel seamlessly integrated as part of the note!
+  if (item.bgColor && item.bgColor !== 'transparent') {
+    ctx.fillStyle = item.bgColor;
+    ctx.fillRect(x, y, w, h);
+  }
 
   if (hasHeader) {
     ctx.fillStyle = headerBg;

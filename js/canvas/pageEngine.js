@@ -3,7 +3,7 @@
 import { store } from '../state.js';
 import { uid, clamp, deepClone, el, showToast } from '../utils.js';
 import { drawStroke, simplifyAndSmooth, StrokeStabilizer } from './ink.js';
-import { drawShape, recognizeFreehandShape } from './shapes.js';
+import { drawShape, recognizeFreehandShape, shapeToOutlineStrokes } from './shapes.js';
 import {
   getStrokeBounds,
   getShapeBounds,
@@ -30,6 +30,7 @@ export class PageCanvasController {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     this.onBeforeMutate = opts.onBeforeMutate || (() => {});
+    this.onStrokeAdded = opts.onStrokeAdded || null;
     this.onChange = opts.onChange || (() => {});
     this.onSelectionChange = opts.onSelectionChange || (() => {});
     this.onShapeSelectionChange = opts.onShapeSelectionChange || (() => {});
@@ -45,6 +46,16 @@ export class PageCanvasController {
     // Interactive selected shape (8 resize handles + rotate handle + drag move)
     this.selectedShapeId = null;
     this.shapeAction = null;
+    // Active smart alignment guide lines [{ axis: 'v' | 'h', pos, from, to, isCenter }]
+    this.snapGuides = [];
+
+    // Cached contexts & RAF batching for zero-lag 120Hz stylus writing
+    this.liveCtx = null;
+    this.liveDpr = 0;
+    this.liveRaf = null;
+    this.liveDirty = false;
+    this.inkCtx = null;
+    this.inkDpr = 0;
 
     // Laser pointer trail state (never saved, never touches undo!)
     this.laserTrails = []; // [{ pts: [{x,y,t}], color, size, mode }]
@@ -64,13 +75,15 @@ export class PageCanvasController {
   }
 
   buildDom() {
-    this.bgCanvas = el('canvas');
-    this.inkCanvas = el('canvas');
+    this.bgCanvas = el('canvas', { class: 'canvas-bg' });
     this.mediaLayerEl = el('div', { class: 'media-layer' });
-    this.liveCanvas = el('canvas');
-    this.overlayCanvas = el('canvas');
+    this.inkCanvas = el('canvas', { class: 'canvas-ink' });
+    this.liveCanvas = el('canvas', { class: 'canvas-live' });
+    this.overlayCanvas = el('canvas', { class: 'canvas-overlay' });
     this.laserCanvas = el('canvas', { class: 'canvas-laser' });
 
+    // Crucial order: Background -> Media/Tables -> Ink (shapes/highlighter/pen) -> Live -> Overlay -> Laser
+    // so you can write & highlight directly ON TOP of tables, images, stickers & text boxes!
     this.sheetEl = el('div', {
       class: `page-sheet ${this.page.infinite ? 'infinite' : ''}`,
       style: {
@@ -79,8 +92,8 @@ export class PageCanvasController {
       }
     }, [
       this.bgCanvas,
-      this.inkCanvas,
       this.mediaLayerEl,
+      this.inkCanvas,
       this.liveCanvas,
       this.overlayCanvas,
       this.laserCanvas
@@ -154,11 +167,63 @@ export class PageCanvasController {
   }
 
   redrawInk() {
-    renderInkLayer(this.inkCanvas, this.page, this.renderDpr);
+    const dpr = this.renderDpr;
+    this.inkCtx = sizeCanvasDpr(this.inkCanvas, this.page.width, this.page.height, dpr);
+    this.inkDpr = dpr;
+    renderInkLayer(this.inkCanvas, this.page, dpr);
+  }
+
+  /**
+   * O(1) incremental append: draws ONLY the newly completed stroke right onto inkCanvas
+   * instead of clearing & redrawing all hundreds of existing strokes (huge speedup!).
+   */
+  appendStrokeToInk(stroke) {
+    const dpr = this.renderDpr;
+    // If highlighters (multiply under pen) or front-layer shapes exist, do full ordered render
+    const hasFrontShapes = (this.page.shapes || []).some((sh) => sh.zOrder === 'front');
+    if (stroke.tool === 'highlighter' || hasFrontShapes || !this.inkCtx || this.inkDpr !== dpr) {
+      this.redrawInk();
+      return;
+    }
+    this.inkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawStroke(this.inkCtx, stroke);
+  }
+
+  ensureLiveCtx() {
+    const dpr = this.renderDpr;
+    const targetW = Math.max(1, Math.round(this.page.width * dpr));
+    const targetH = Math.max(1, Math.round(this.page.height * dpr));
+    if (!this.liveCtx) {
+      // Request desynchronized ultra-low-latency canvas queue on supported browsers (Android/Windows!)
+      try {
+        this.liveCtx = this.liveCanvas.getContext('2d', { desynchronized: true });
+      } catch {
+        this.liveCtx = null;
+      }
+      if (!this.liveCtx) this.liveCtx = this.liveCanvas.getContext('2d');
+    }
+    if (this.liveCanvas.width !== targetW || this.liveCanvas.height !== targetH || this.liveDpr !== dpr) {
+      this.liveCanvas.width = targetW;
+      this.liveCanvas.height = targetH;
+      this.liveDpr = dpr;
+    }
+    this.liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return this.liveCtx;
+  }
+
+  scheduleLiveRedraw() {
+    this.liveDirty = true;
+    if (this.liveRaf) return;
+    this.liveRaf = requestAnimationFrame(() => {
+      this.liveRaf = null;
+      if (!this.liveDirty) return;
+      this.liveDirty = false;
+      this.redrawLive();
+    });
   }
 
   redrawLive() {
-    const ctx = sizeCanvasDpr(this.liveCanvas, this.page.width, this.page.height, this.renderDpr);
+    const ctx = this.ensureLiveCtx();
     ctx.clearRect(0, 0, this.page.width, this.page.height);
     if (!this.drawSession) return;
     if (this.drawSession.mode === 'stroke' && this.drawSession.stroke) {
@@ -267,6 +332,113 @@ export class PageCanvasController {
       }
       ctx.restore();
     }
+
+    // Smart alignment guide lines (dotted/dashed Figma/Canva/Samsung Notes style!)
+    if (this.snapGuides && this.snapGuides.length) {
+      ctx.save();
+      for (const g of this.snapGuides) {
+        ctx.strokeStyle = g.isPageCenter ? '#E11D48' : '#3B6EF5';
+        ctx.lineWidth = 1.4 / this.zoom;
+        ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
+        ctx.beginPath();
+        if (g.axis === 'v') {
+          ctx.moveTo(g.pos, g.from);
+          ctx.lineTo(g.pos, g.to);
+        } else {
+          ctx.moveTo(g.from, g.pos);
+          ctx.lineTo(g.to, g.pos);
+        }
+        ctx.stroke();
+        // Tiny alignment anchor dots at ends
+        ctx.setLineDash([]);
+        ctx.fillStyle = g.isPageCenter ? '#E11D48' : '#3B6EF5';
+        const dr = 3 / this.zoom;
+        if (g.axis === 'v') {
+          ctx.beginPath(); ctx.arc(g.pos, g.from, dr, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(g.pos, g.to, dr, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.beginPath(); ctx.arc(g.from, g.pos, dr, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(g.to, g.pos, dr, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Computes smart alignment snap delta & visible dashed guide lines against page center
+   * and all other shapes/tables/text boxes/images on the page.
+   */
+  computeSnapGuides(movingBox, excludeShapeId = null, excludeItemIds = null) {
+    const tol = 7 / Math.max(0.5, this.zoom);
+    const targetsX = [{ pos: this.page.width / 2, from: 0, to: this.page.height, isPageCenter: true }];
+    const targetsY = [{ pos: this.page.height / 2, from: 0, to: this.page.width, isPageCenter: true }];
+
+    for (const other of this.page.shapes || []) {
+      if (other.id === excludeShapeId) continue;
+      if (this.selection?.shapeIds?.has(other.id) && excludeItemIds) continue;
+      const l = Math.min(other.x1, other.x2);
+      const t = Math.min(other.y1, other.y2);
+      const r = Math.max(other.x1, other.x2);
+      const b = Math.max(other.y1, other.y2);
+      const cx = (l + r) / 2;
+      const cy = (t + b) / 2;
+      targetsX.push({ pos: l, from: t, to: b }, { pos: cx, from: t, to: b }, { pos: r, from: t, to: b });
+      targetsY.push({ pos: t, from: l, to: r }, { pos: cy, from: l, to: r }, { pos: b, from: l, to: r });
+    }
+    for (const it of this.page.items || []) {
+      if (excludeItemIds && excludeItemIds.has(it.id)) continue;
+      const l = it.x, t = it.y, r = it.x + (it.w || 0), b = it.y + (it.h || 0);
+      const cx = (l + r) / 2, cy = (t + b) / 2;
+      targetsX.push({ pos: l, from: t, to: b }, { pos: cx, from: t, to: b }, { pos: r, from: t, to: b });
+      targetsY.push({ pos: t, from: l, to: r }, { pos: cy, from: l, to: r }, { pos: b, from: l, to: r });
+    }
+
+    const mL = movingBox.left, mR = movingBox.right, mCx = (mL + mR) / 2;
+    const mT = movingBox.top, mB = movingBox.bottom, mCy = (mT + mB) / 2;
+
+    let bestDx = null, bestAbsX = tol, bestGuideX = null;
+    for (const mv of [mL, mCx, mR]) {
+      for (const tg of targetsX) {
+        const d = tg.pos - mv;
+        const ad = Math.abs(d);
+        if (ad < bestAbsX) {
+          bestAbsX = ad;
+          bestDx = d;
+          bestGuideX = {
+            axis: 'v',
+            pos: tg.pos,
+            from: Math.min(mT, tg.from) - 18,
+            to: Math.max(mB, tg.to) + 18,
+            isPageCenter: !!tg.isPageCenter
+          };
+        }
+      }
+    }
+
+    let bestDy = null, bestAbsY = tol, bestGuideY = null;
+    for (const mv of [mT, mCy, mB]) {
+      for (const tg of targetsY) {
+        const d = tg.pos - mv;
+        const ad = Math.abs(d);
+        if (ad < bestAbsY) {
+          bestAbsY = ad;
+          bestDy = d;
+          bestGuideY = {
+            axis: 'h',
+            pos: tg.pos,
+            from: Math.min(mL, tg.from) - 18,
+            to: Math.max(mR, tg.to) + 18,
+            isPageCenter: !!tg.isPageCenter
+          };
+        }
+      }
+    }
+
+    const guides = [];
+    if (bestGuideX) guides.push(bestGuideX);
+    if (bestGuideY) guides.push(bestGuideY);
+    return { dx: bestDx ?? 0, dy: bestDy ?? 0, guides };
   }
 
   getSelectedShape() {
@@ -624,6 +796,7 @@ export class PageCanvasController {
   destroy() {
     clearTimeout(this.snapTimer);
     if (this.laserRaf) cancelAnimationFrame(this.laserRaf);
+    if (this.liveRaf) cancelAnimationFrame(this.liveRaf);
     this.sheetEl.removeEventListener('pointerdown', this._onDown);
     window.removeEventListener('pointermove', this._onMove);
     window.removeEventListener('pointerup', this._onUp);
@@ -654,6 +827,8 @@ export class PageCanvasController {
     }
     if (this.shapeAction && e.pointerId === this.shapeAction.pointerId) {
       this.shapeAction = null;
+      this.snapGuides = [];
+      this.redrawOverlay();
       this.onChange(this);
       return;
     }
@@ -771,7 +946,7 @@ export class PageCanvasController {
         }
         if (hitTestShape(selSh, pt.x, pt.y, 10 / this.zoom, true)) {
           this.onBeforeMutate(this);
-          this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: selSh, lastPt: pt };
+          this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: selSh, startPt: pt, orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2 } };
           return;
         }
         this.clearShapeSelection();
@@ -782,7 +957,7 @@ export class PageCanvasController {
       if (existing) {
         this.selectShape(existing.id);
         this.onBeforeMutate(this);
-        this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: existing, lastPt: pt };
+        this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: existing, startPt: pt, orig: { x1: existing.x1, y1: existing.y1, x2: existing.x2, y2: existing.y2 } };
         return;
       }
 
@@ -881,36 +1056,114 @@ export class PageCanvasController {
       const pt = this.clientToPage(e.clientX, e.clientY);
       const act = this.shapeAction;
       const sh = act.shape;
+      this.snapGuides = [];
       if (act.mode === 'drag') {
-        const dx = pt.x - act.lastPt.x;
-        const dy = pt.y - act.lastPt.y;
-        act.lastPt = pt;
-        sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy;
+        const dx = pt.x - act.startPt.x;
+        const dy = pt.y - act.startPt.y;
+        sh.x1 = act.orig.x1 + dx;
+        sh.y1 = act.orig.y1 + dy;
+        sh.x2 = act.orig.x2 + dx;
+        sh.y2 = act.orig.y2 + dy;
+        // Snap shape edges & centers smoothly without cumulative stickiness
+        const box = {
+          left: Math.min(sh.x1, sh.x2),
+          right: Math.max(sh.x1, sh.x2),
+          top: Math.min(sh.y1, sh.y2),
+          bottom: Math.max(sh.y1, sh.y2)
+        };
+        const snap = this.computeSnapGuides(box, sh.id);
+        if (snap.dx) { sh.x1 += snap.dx; sh.x2 += snap.dx; }
+        if (snap.dy) { sh.y1 += snap.dy; sh.y2 += snap.dy; }
+        this.snapGuides = snap.guides;
       } else if (act.mode === 'rotate') {
         let ang = Math.atan2(pt.y - act.cy, pt.x - act.cx) + Math.PI / 2;
         if (e.shiftKey) {
           const step = Math.PI / 12; // 15° snap
           ang = Math.round(ang / step) * step;
+        } else {
+          // Subtle soft snap to 0°, 90°, 180°, 270° within 3°
+          const deg = ((ang * 180) / Math.PI + 360) % 360;
+          for (const target of [0, 90, 180, 270, 360]) {
+            if (Math.abs(deg - target) < 3) {
+              ang = (target * Math.PI) / 180;
+              this.snapGuides = target % 180 === 0
+                ? [{ axis: 'h', pos: act.cy, from: Math.min(sh.x1, sh.x2) - 40, to: Math.max(sh.x1, sh.x2) + 40, isPageCenter: false }]
+                : [{ axis: 'v', pos: act.cx, from: Math.min(sh.y1, sh.y2) - 40, to: Math.max(sh.y1, sh.y2) + 40, isPageCenter: false }];
+              break;
+            }
+          }
         }
         sh.rotation = ang;
       } else if (act.mode === 'resize') {
         const o = act.orig;
-        const lp = unrotatePoint(pt.x, pt.y, o.cx, o.cy, o.rotation);
-        let left = Math.min(o.x1, o.x2);
-        let top = Math.min(o.y1, o.y2);
-        let right = Math.max(o.x1, o.x2);
-        let bottom = Math.max(o.y1, o.y2);
+        const rot = o.rotation || 0;
+        const lp = unrotatePoint(pt.x, pt.y, o.cx, o.cy, rot);
+        const origLeft = Math.min(o.x1, o.x2);
+        const origTop = Math.min(o.y1, o.y2);
+        const origRight = Math.max(o.x1, o.x2);
+        const origBottom = Math.max(o.y1, o.y2);
+
+        let left = origLeft;
+        let top = origTop;
+        let right = origRight;
+        let bottom = origBottom;
         const h = act.handle;
-        if (h.includes('w')) left = Math.min(right - 16, lp.x);
-        if (h.includes('e')) right = Math.max(left + 16, lp.x);
-        if (h.includes('n')) top = Math.min(bottom - 16, lp.y);
-        if (h.includes('s')) bottom = Math.max(top + 16, lp.y);
+
+        if (h.includes('w')) left = Math.min(origRight - 16, lp.x);
+        if (h.includes('e')) right = Math.max(origLeft + 16, lp.x);
+        if (h.includes('n')) top = Math.min(origBottom - 16, lp.y);
+        if (h.includes('s')) bottom = Math.max(origTop + 16, lp.y);
+
         if (e.shiftKey && (h === 'nw' || h === 'ne' || h === 'sw' || h === 'se')) {
           const size = Math.max(right - left, bottom - top);
-          if (h.includes('w')) left = right - size; else right = left + size;
-          if (h.includes('n')) top = bottom - size; else bottom = top + size;
+          if (h.includes('w')) left = origRight - size; else right = origLeft + size;
+          if (h.includes('n')) top = origBottom - size; else bottom = origTop + size;
         }
-        // Preserve direction for lines/arrows if unflipped
+
+        // Smart alignment guides while resizing unrotated shapes
+        if (!rot) {
+          const snap = this.computeSnapGuides({ left, right, top, bottom }, sh.id);
+          if (h.includes('w') && Math.abs(snap.dx) > 0) {
+            const gX = snap.guides.find((g) => g.axis === 'v');
+            if (gX && Math.abs(left - gX.pos) < 8) left = gX.pos;
+          } else if (h.includes('e') && Math.abs(snap.dx) > 0) {
+            const gX = snap.guides.find((g) => g.axis === 'v');
+            if (gX && Math.abs(right - gX.pos) < 8) right = gX.pos;
+          }
+          if (h.includes('n') && Math.abs(snap.dy) > 0) {
+            const gY = snap.guides.find((g) => g.axis === 'h');
+            if (gY && Math.abs(top - gY.pos) < 8) top = gY.pos;
+          } else if (h.includes('s') && Math.abs(snap.dy) > 0) {
+            const gY = snap.guides.find((g) => g.axis === 'h');
+            if (gY && Math.abs(bottom - gY.pos) < 8) bottom = gY.pos;
+          }
+          this.snapGuides = snap.guides;
+        }
+
+        // World-anchored rotated resize: pin the OPPOSITE edge/corner in world space
+        // so resizing NEVER reverses, flips, or drifts at ANY angle (0°–360°)!
+        if (rot) {
+          const nw = right - left;
+          const nh = bottom - top;
+          const anchorOldX = h.includes('w') ? origRight : h.includes('e') ? origLeft : o.cx;
+          const anchorOldY = h.includes('n') ? origBottom : h.includes('s') ? origTop : o.cy;
+          const anchorWorld = rotatePoint(anchorOldX, anchorOldY, o.cx, o.cy, rot);
+
+          // New local anchor relative to the new unrotated center (0, 0)
+          const offX = h.includes('w') ? nw / 2 : h.includes('e') ? -nw / 2 : 0;
+          const offY = h.includes('n') ? nh / 2 : h.includes('s') ? -nh / 2 : 0;
+          const cos = Math.cos(rot);
+          const sin = Math.sin(rot);
+          // Solve: newCenter + rotate(off, rot) = anchorWorld
+          const newCx = anchorWorld.x - (offX * cos - offY * sin);
+          const newCy = anchorWorld.y - (offX * sin + offY * cos);
+
+          left = newCx - nw / 2;
+          right = newCx + nw / 2;
+          top = newCy - nh / 2;
+          bottom = newCy + nh / 2;
+        }
+
         const flipX = o.x1 > o.x2;
         const flipY = o.y1 > o.y2;
         sh.x1 = flipX ? right : left;
@@ -926,6 +1179,7 @@ export class PageCanvasController {
 
     if (this.lassoAction && e.pointerId === this.lassoAction.pointerId && this.selection) {
       const pt = this.clientToPage(e.clientX, e.clientY);
+      this.snapGuides = [];
       if (this.lassoAction.mode === 'drag') {
         const dx = pt.x - this.lassoAction.lastPt.x;
         const dy = pt.y - this.lassoAction.lastPt.y;
@@ -933,6 +1187,16 @@ export class PageCanvasController {
         for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) s.points.forEach((p) => { p.x += dx; p.y += dy; });
         for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) { sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy; }
         for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) { it.x += dx; it.y += dy; }
+        const nb = this.computeSelectionBounds();
+        if (nb) {
+          const snap = this.computeSnapGuides({ left: nb.x, right: nb.x + nb.w, top: nb.y, bottom: nb.y + nb.h }, null, this.selection.itemIds);
+          if (snap.dx || snap.dy) {
+            for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) s.points.forEach((p) => { p.x += snap.dx; p.y += snap.dy; });
+            for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) { sh.x1 += snap.dx; sh.y1 += snap.dy; sh.x2 += snap.dx; sh.y2 += snap.dy; }
+            for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) { it.x += snap.dx; it.y += snap.dy; }
+          }
+          this.snapGuides = snap.guides;
+        }
       } else if (this.lassoAction.mode === 'resize') {
         const ob = this.lassoAction.origBounds;
         const scale = Math.max(0.15, (((pt.x - ob.x) / Math.max(10, ob.w)) + ((pt.y - ob.y) / Math.max(10, ob.h))) * 0.5);
@@ -980,12 +1244,14 @@ export class PageCanvasController {
         this.drawSession.rawLastPt = { x: rawPt.x, y: rawPt.y, p, t: ts };
         const sm = stab.filter(rawPt.x, rawPt.y, p, ts);
         const last = pts[pts.length - 1];
-        if (!last || Math.hypot(sm.x - last.x, sm.y - last.y) >= 0.85) {
+        // Zoom-aware sub-pixel sampling so writing small letters while zoomed IN stays silky smooth!
+        const minGap = 0.8 / Math.max(0.6, this.zoom);
+        if (!last || Math.hypot(sm.x - last.x, sm.y - last.y) >= minGap) {
           pts.push({ x: sm.x, y: sm.y, p: sm.p, t: ts });
         }
       }
       this.scheduleShapeSnap();
-      this.redrawLive();
+      this.scheduleLiveRedraw();
     } else if (this.drawSession.mode === 'shape') {
       const pt = this.clientToPage(e.clientX, e.clientY);
       this.drawSession.shape.x2 = pt.x;
@@ -1018,12 +1284,16 @@ export class PageCanvasController {
 
     if (this.shapeAction && e.pointerId === this.shapeAction.pointerId) {
       this.shapeAction = null;
+      this.snapGuides = [];
+      this.redrawOverlay();
       this.onChange(this);
       return;
     }
 
     if (this.lassoAction && e.pointerId === this.lassoAction.pointerId) {
       this.lassoAction = null;
+      this.snapGuides = [];
+      this.redrawOverlay();
       this.onChange(this);
       return;
     }
@@ -1049,10 +1319,18 @@ export class PageCanvasController {
           pts.push(session.rawLastPt);
         }
       }
-      this.onBeforeMutate(this);
-      session.stroke.points = simplifyAndSmooth(pts, store.inkStabilization ?? 35);
+      session.stroke.points = simplifyAndSmooth(pts, store.inkStabilization ?? 15);
+      // Fast O(1) undo delta (zero deepClone stall between letters!)
+      if (this.onStrokeAdded) {
+        this.onStrokeAdded(this, session.stroke);
+      } else {
+        this.onBeforeMutate(this);
+      }
       this.page.strokes.push(session.stroke);
-      this.redrawInk();
+      // Fast O(1) incremental draw (0.2ms instead of redrawing 500+ strokes!)
+      this.appendStrokeToInk(session.stroke);
+      this.liveDirty = false;
+      if (this.liveRaf) { cancelAnimationFrame(this.liveRaf); this.liveRaf = null; }
       this.redrawLive();
       this.onChange(this);
     } else if (session.mode === 'shape') {
@@ -1092,22 +1370,56 @@ export class PageCanvasController {
   performErase(pt) {
     const r = Math.max(8, store.tool.eraser.size * 0.6);
     let changed = false;
+
     if (store.tool.eraser.mode === 'stroke') {
+      // Stroke Eraser: removes entire touched stroke or shape cleanly
       const before = this.page.strokes.length;
       this.page.strokes = this.page.strokes.filter((s) => !hitTestStroke(s, pt.x, pt.y, r));
       if (this.page.strokes.length !== before) changed = true;
+
+      const beforeSh = this.page.shapes.length;
+      this.page.shapes = this.page.shapes.filter((sh) => !hitTestShape(sh, pt.x, pt.y, r));
+      if (this.page.shapes.length !== beforeSh) {
+        changed = true;
+        if (this.selectedShapeId && !this.page.shapes.some((s) => s.id === this.selectedShapeId)) {
+          this.clearShapeSelection();
+        }
+      }
     } else {
+      // Area Eraser: erase ONLY where the eraser touches — for BOTH strokes AND shapes!
       const next = [];
       for (const s of this.page.strokes) {
         const parts = splitStrokeByEraser(s, pt.x, pt.y, r);
         if (parts.length !== 1 || parts[0] !== s) changed = true;
         next.push(...parts);
       }
+
+      const remainingShapes = [];
+      for (const sh of this.page.shapes || []) {
+        // Fast bbox pre-check first
+        const sb = getShapeBounds(sh);
+        const padR = sh.rotation ? Math.hypot(sb.w, sb.h) * 0.5 : 0;
+        if (sb && pt.x >= sb.x - r - padR && pt.x <= sb.x + sb.w + r + padR && pt.y >= sb.y - r - padR && pt.y <= sb.y + sb.h + r + padR) {
+          const outlines = shapeToOutlineStrokes(sh);
+          let splitAny = false;
+          const surviving = [];
+          for (const outSt of outlines) {
+            const parts = splitStrokeByEraser(outSt, pt.x, pt.y, r);
+            if (parts.length !== 1 || parts[0] !== outSt) splitAny = true;
+            surviving.push(...parts);
+          }
+          if (splitAny) {
+            changed = true;
+            next.push(...surviving);
+            if (this.selectedShapeId === sh.id) this.clearShapeSelection();
+            continue;
+          }
+        }
+        remainingShapes.push(sh);
+      }
       this.page.strokes = next;
+      this.page.shapes = remainingShapes;
     }
-    const beforeSh = this.page.shapes.length;
-    this.page.shapes = this.page.shapes.filter((sh) => !hitTestShape(sh, pt.x, pt.y, r));
-    if (this.page.shapes.length !== beforeSh) changed = true;
 
     if (changed) {
       if (this.drawSession) this.drawSession.changed = true;

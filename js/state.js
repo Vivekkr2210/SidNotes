@@ -39,7 +39,7 @@ export const defaultToolState = {
     opacity: 0.42
   },
   eraser: {
-    mode: 'stroke', // stroke | area
+    mode: 'area', // area (erase where touched) | stroke (delete whole stroke/shape)
     size: 24
   },
   shape: {
@@ -69,7 +69,7 @@ export const store = {
   stylusEraserShortcut: true, // S Pen button / tail tip switches to eraser
   twoFingerUndo: true,       // 2-finger tap to undo
   snapShapes: true,          // hold briefly / quick straight-line hint
-  inkStabilization: 35,      // 0..100 streamline smoothing for steady handwriting
+  inkStabilization: 15,      // 0..100 (default 15 = crisp true handwriting, zero rounding!)
   toolbarPosition: 'bottom', // bottom | top | left | right | floating
   viewMode: 'grid',          // grid | list
   sortBy: 'updatedAt',       // updatedAt | createdAt | title
@@ -102,6 +102,12 @@ export const store = {
     if (typeof prefs.twoFingerUndo === 'boolean') this.twoFingerUndo = prefs.twoFingerUndo;
     if (typeof prefs.snapShapes === 'boolean') this.snapShapes = prefs.snapShapes;
     if (typeof prefs.inkStabilization === 'number') this.inkStabilization = Math.max(0, Math.min(100, prefs.inkStabilization));
+    // One-time migration: lower overly mushy legacy 35%+ default to crisp 15% faithful handwriting
+    if (!prefs.stab_crisp_v1) {
+      if ((this.inkStabilization ?? 35) <= 45) this.inkStabilization = 15;
+      await setPref('inkStabilization', this.inkStabilization);
+      await setPref('stab_crisp_v1', true);
+    }
     if (prefs.toolbarPosition) this.toolbarPosition = prefs.toolbarPosition;
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
@@ -119,6 +125,12 @@ export const store = {
         shape: { ...defaultToolState.shape, ...(prefs.tool.shape || {}) },
         laser: { ...defaultToolState.laser, ...(prefs.tool.laser || {}) }
       };
+    }
+    // One-time migration: switch legacy saved 'stroke' eraser default to 'area' (partial erase)
+    if (!prefs.eraser_area_migrated_v1) {
+      this.tool.eraser.mode = 'area';
+      await setPref('tool', this.tool);
+      await setPref('eraser_area_migrated_v1', true);
     }
     this.applyTheme();
   },
