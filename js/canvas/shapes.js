@@ -1,29 +1,68 @@
-// Geometric shape rendering & freehand shape snapping for SidNotes
-
+// Advanced geometric shape rendering, 18+ shapes, rotation, styling & freehand snapping for SidNotes
 import { getLineDashPattern } from './ink.js';
+import { hexToRgba } from '../utils.js';
 
 export const SHAPE_LIST = [
-  { id: 'line', name: 'Line', icon: 'line' },
-  { id: 'arrow', name: 'Arrow', icon: 'arrow' },
-  { id: 'darrow', name: 'Double Arrow', icon: 'darrow' },
-  { id: 'rect', name: 'Rectangle', icon: 'rect' },
-  { id: 'roundRect', name: 'Rounded Box', icon: 'roundRect' },
-  { id: 'circle', name: 'Ellipse', icon: 'circle' },
-  { id: 'triangle', name: 'Triangle', icon: 'triangle' },
-  { id: 'diamond', name: 'Diamond', icon: 'diamond' },
-  { id: 'star', name: 'Star', icon: 'star' }
+  // Lines & Connectors
+  { id: 'line', name: 'Line', icon: 'line', group: 'lines' },
+  { id: 'arrow', name: 'Arrow', icon: 'arrow', group: 'lines' },
+  { id: 'darrow', name: 'Double Arrow', icon: 'darrow', group: 'lines' },
+  { id: 'curvedArrow', name: 'Curved Arrow', icon: 'curvedArrow', group: 'lines' },
+  { id: 'elbow', name: 'Elbow Connector', icon: 'elbow', group: 'lines' },
+  // Basic & Diagram
+  { id: 'rect', name: 'Rectangle', icon: 'rect', group: 'basic' },
+  { id: 'roundRect', name: 'Rounded Box', icon: 'roundRect', group: 'basic' },
+  { id: 'circle', name: 'Ellipse / Circle', icon: 'circle', group: 'basic' },
+  { id: 'triangle', name: 'Triangle', icon: 'triangle', group: 'basic' },
+  { id: 'rightTriangle', name: 'Right Triangle', icon: 'rightTriangle', group: 'basic' },
+  { id: 'diamond', name: 'Diamond', icon: 'diamond', group: 'diagram' },
+  { id: 'pentagon', name: 'Pentagon', icon: 'pentagon', group: 'diagram' },
+  { id: 'hexagon', name: 'Hexagon', icon: 'hexagon', group: 'diagram' },
+  { id: 'parallelogram', name: 'Parallelogram', icon: 'parallelogram', group: 'diagram' },
+  { id: 'trapezoid', name: 'Trapezoid', icon: 'trapezoid', group: 'diagram' },
+  { id: 'star', name: 'Star', icon: 'star', group: 'special' },
+  { id: 'heart', name: 'Heart', icon: 'heart', group: 'special' },
+  { id: 'callout', name: 'Speech Callout', icon: 'callout', group: 'special' }
 ];
 
+export const LINE_ONLY_SHAPES = new Set(['line', 'arrow', 'darrow', 'curvedArrow', 'elbow']);
+
+export function resolveShapeFill(sh) {
+  if (sh.fillMode === 'solid') return sh.fillColor || sh.color || '#3B6EF5';
+  if (sh.fillMode === 'tint') return hexToRgba(sh.fillColor || sh.color || '#3B6EF5', 0.16);
+  if (sh.fillMode === 'none') return 'none';
+  // Backwards compatibility with older saved notes storing sh.fill directly
+  return sh.fill || 'none';
+}
+
 export function drawShape(ctx, sh) {
-  const { shape, x1, y1, x2, y2, color = '#3B6EF5', size = 3, fill = 'none', opacity = 1, lineType = 'solid' } = sh;
+  const {
+    shape,
+    x1, y1, x2, y2,
+    color = '#3B6EF5',
+    size = 3,
+    opacity = 1,
+    lineType = 'solid',
+    rotation = 0,
+    cornerRadius = 16
+  } = sh;
+
   const left = Math.min(x1, x2);
   const top = Math.min(y1, y2);
   const w = Math.abs(x2 - x1);
   const h = Math.abs(y2 - y1);
   const cx = left + w / 2;
   const cy = top + h / 2;
+  const fill = resolveShapeFill(sh);
+  const hasFill = fill && fill !== 'none' && fill !== 'transparent' && !LINE_ONLY_SHAPES.has(shape);
 
   ctx.save();
+  if (rotation) {
+    ctx.translate(cx, cy);
+    ctx.rotate(rotation);
+    ctx.translate(-cx, -cy);
+  }
+
   ctx.globalAlpha = opacity;
   ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(1, size);
@@ -31,7 +70,6 @@ export function drawShape(ctx, sh) {
   ctx.lineJoin = 'round';
   const dash = getLineDashPattern(lineType, size);
   if (dash.length) ctx.setLineDash(dash);
-  const hasFill = fill && fill !== 'none' && fill !== 'transparent';
   if (hasFill) ctx.fillStyle = fill;
 
   ctx.beginPath();
@@ -45,12 +83,27 @@ export function drawShape(ctx, sh) {
     ctx.stroke();
     drawArrowHead(ctx, x1, y1, x2, y2, size);
     if (shape === 'darrow') drawArrowHead(ctx, x2, y2, x1, y1, size);
+  } else if (shape === 'curvedArrow') {
+    const cpx = x1 + (x2 - x1) * 0.15;
+    const cpy = y2 + (y1 - y2) * 0.85;
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(cpx, cpy, x2, y2);
+    ctx.stroke();
+    drawArrowHead(ctx, cpx, cpy, x2, y2, size);
+  } else if (shape === 'elbow') {
+    const midX = x1 + (x2 - x1) * 0.5;
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(midX, y1);
+    ctx.lineTo(midX, y2);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    drawArrowHead(ctx, midX, y2, x2, y2, size);
   } else if (shape === 'rect') {
     ctx.rect(left, top, w, h);
     if (hasFill) ctx.fill();
     ctx.stroke();
   } else if (shape === 'roundRect') {
-    const r = Math.min(18, w * 0.22, h * 0.22);
+    const r = Math.min(cornerRadius, w * 0.45, h * 0.45);
     ctx.moveTo(left + r, top);
     ctx.arcTo(left + w, top, left + w, top + h, r);
     ctx.arcTo(left + w, top + h, left, top + h, r);
@@ -70,6 +123,13 @@ export function drawShape(ctx, sh) {
     ctx.closePath();
     if (hasFill) ctx.fill();
     ctx.stroke();
+  } else if (shape === 'rightTriangle') {
+    ctx.moveTo(left, top);
+    ctx.lineTo(left + w, top + h);
+    ctx.lineTo(left, top + h);
+    ctx.closePath();
+    if (hasFill) ctx.fill();
+    ctx.stroke();
   } else if (shape === 'diamond') {
     ctx.moveTo(cx, top);
     ctx.lineTo(left + w, cy);
@@ -78,23 +138,90 @@ export function drawShape(ctx, sh) {
     ctx.closePath();
     if (hasFill) ctx.fill();
     ctx.stroke();
+  } else if (shape === 'pentagon') {
+    drawRegularPolygon(ctx, cx, cy, w / 2, h / 2, 5, -Math.PI / 2);
+    if (hasFill) ctx.fill();
+    ctx.stroke();
+  } else if (shape === 'hexagon') {
+    drawRegularPolygon(ctx, cx, cy, w / 2, h / 2, 6, -Math.PI / 2);
+    if (hasFill) ctx.fill();
+    ctx.stroke();
+  } else if (shape === 'parallelogram') {
+    const skew = Math.min(w * 0.22, 48);
+    ctx.moveTo(left + skew, top);
+    ctx.lineTo(left + w, top);
+    ctx.lineTo(left + w - skew, top + h);
+    ctx.lineTo(left, top + h);
+    ctx.closePath();
+    if (hasFill) ctx.fill();
+    ctx.stroke();
+  } else if (shape === 'trapezoid') {
+    const inset = Math.min(w * 0.2, 54);
+    ctx.moveTo(left + inset, top);
+    ctx.lineTo(left + w - inset, top);
+    ctx.lineTo(left + w, top + h);
+    ctx.lineTo(left, top + h);
+    ctx.closePath();
+    if (hasFill) ctx.fill();
+    ctx.stroke();
   } else if (shape === 'star') {
-    const outerR = Math.min(w, h) / 2;
-    const innerR = outerR * 0.44;
+    const outerRx = w / 2;
+    const outerRy = h / 2;
+    const innerRx = outerRx * 0.44;
+    const innerRy = outerRy * 0.44;
     for (let i = 0; i < 10; i++) {
       const ang = -Math.PI / 2 + (i * Math.PI) / 5;
-      const r = i % 2 === 0 ? outerR : innerR;
-      const px = cx + Math.cos(ang) * r * (w / Math.max(1, Math.min(w, h)));
-      const py = cy + Math.sin(ang) * r * (h / Math.max(1, Math.min(w, h)));
+      const rx = i % 2 === 0 ? outerRx : innerRx;
+      const ry = i % 2 === 0 ? outerRy : innerRy;
+      const px = cx + Math.cos(ang) * rx;
+      const py = cy + Math.sin(ang) * ry;
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
     if (hasFill) ctx.fill();
     ctx.stroke();
+  } else if (shape === 'heart') {
+    const topY = top + h * 0.28;
+    ctx.moveTo(cx, top + h * 0.94);
+    ctx.bezierCurveTo(left - w * 0.08, top + h * 0.56, left + w * 0.08, top - h * 0.06, cx, topY);
+    ctx.bezierCurveTo(left + w * 0.92, top - h * 0.06, left + w * 1.08, top + h * 0.56, cx, top + h * 0.94);
+    ctx.closePath();
+    if (hasFill) ctx.fill();
+    ctx.stroke();
+  } else if (shape === 'callout') {
+    const bodyH = h * 0.78;
+    const r = Math.min(14, w * 0.16, bodyH * 0.25);
+    const tailX = left + Math.min(w * 0.28, 48);
+    ctx.moveTo(left + r, top);
+    ctx.lineTo(left + w - r, top);
+    ctx.quadraticCurveTo(left + w, top, left + w, top + r);
+    ctx.lineTo(left + w, top + bodyH - r);
+    ctx.quadraticCurveTo(left + w, top + bodyH, left + w - r, top + bodyH);
+    ctx.lineTo(tailX + 20, top + bodyH);
+    ctx.lineTo(tailX - 4, top + h);
+    ctx.lineTo(tailX, top + bodyH);
+    ctx.lineTo(left + r, top + bodyH);
+    ctx.quadraticCurveTo(left, top + bodyH, left, top + bodyH - r);
+    ctx.lineTo(left, top + r);
+    ctx.quadraticCurveTo(left, top, left + r, top);
+    ctx.closePath();
+    if (hasFill) ctx.fill();
+    ctx.stroke();
   }
 
   ctx.restore();
+}
+
+function drawRegularPolygon(ctx, cx, cy, rx, ry, sides, startAngle) {
+  for (let i = 0; i < sides; i++) {
+    const ang = startAngle + (i * Math.PI * 2) / sides;
+    const px = cx + Math.cos(ang) * rx;
+    const py = cy + Math.sin(ang) * ry;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
 }
 
 function drawArrowHead(ctx, fx, fy, tx, ty, size) {
@@ -135,12 +262,10 @@ export function recognizeFreehandShape(pts, color, size) {
   const end = pts[pts.length - 1];
   const directDist = Math.hypot(end.x - start.x, end.y - start.y);
 
-  // Straight line detection
   if (directDist > 40 && directDist / Math.max(1, pathLen) > 0.91) {
-    return { shape: 'line', x1: start.x, y1: start.y, x2: end.x, y2: end.y, color, size, fill: 'none', opacity: 1 };
+    return { shape: 'line', x1: start.x, y1: start.y, x2: end.x, y2: end.y, color, size, fillMode: 'none', opacity: 1, zOrder: 'back' };
   }
 
-  // Closed shape checks
   const isClosed = directDist < Math.max(45, diag * 0.28);
   if (isClosed && w > 24 && h > 24) {
     const cx = (minX + maxX) / 2;
@@ -160,12 +285,11 @@ export function recognizeFreehandShape(pts, color, size) {
     rectErr /= pts.length;
 
     if (ellipseErr < 0.17 && ellipseErr < rectErr * 1.15) {
-      return { shape: 'circle', x1: minX, y1: minY, x2: maxX, y2: maxY, color, size, fill: 'none', opacity: 1 };
+      return { shape: 'circle', x1: minX, y1: minY, x2: maxX, y2: maxY, color, size, fillMode: 'none', opacity: 1, zOrder: 'back' };
     }
     if (rectErr < 0.14) {
-      return { shape: 'rect', x1: minX, y1: minY, x2: maxX, y2: maxY, color, size, fill: 'none', opacity: 1 };
+      return { shape: 'rect', x1: minX, y1: minY, x2: maxX, y2: maxY, color, size, fillMode: 'none', opacity: 1, zOrder: 'back' };
     }
   }
   return null;
 }
-

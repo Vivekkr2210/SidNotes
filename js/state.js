@@ -43,10 +43,15 @@ export const defaultToolState = {
     size: 24
   },
   shape: {
-    kind: 'rect', // line | arrow | darrow | rect | roundRect | circle | triangle | diamond | star
+    kind: 'rect', // 18 shapes in shapes.js
     lineType: 'solid',
     color: '#3B6EF5',
+    fillMode: 'none', // none | tint | solid
+    fillColor: '#3B6EF5',
     size: 3.5,
+    opacity: 1,
+    cornerRadius: 16,
+    zOrder: 'back',   // back (under ink) | front
     filled: false
   },
   laser: {

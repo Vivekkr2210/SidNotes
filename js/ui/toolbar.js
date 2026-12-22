@@ -16,6 +16,7 @@ export class FloatingToolbar {
     this.mountEl = mountEl;
     this.onInsertImage = opts.onInsertImage;
     this.onInsertSticker = opts.onInsertSticker;
+    this.onInsertTable = opts.onInsertTable;
     this.onToggleAudio = opts.onToggleAudio;
     this.onToolChange = opts.onToolChange || (() => {});
     this.onPositionChange = opts.onPositionChange || (() => {});
@@ -265,6 +266,12 @@ export class FloatingToolbar {
       onclick: () => this.openStickerPopover(stickerBtn)
     }, icon('sticker', 20));
 
+    const tableBtn = el('button', {
+      class: 'tool-btn',
+      title: 'Insert editable table',
+      onclick: () => this.openTablePopover(tableBtn)
+    }, icon('table', 20));
+
     const posBtn = el('button', {
       class: 'tool-btn',
       title: 'Toolbar placement (Top / Bottom / Left / Right / Float)',
@@ -284,6 +291,7 @@ export class FloatingToolbar {
       quickColors,
       sep(),
       toolBtn('text', 'text', 'Add / edit text box'),
+      tableBtn,
       el('button', { class: 'tool-btn', title: 'Insert image', onclick: () => this.onInsertImage?.() }, icon('image', 20)),
       stickerBtn,
       el('button', { class: 'tool-btn', title: 'Audio memos', onclick: () => this.onToggleAudio?.() }, icon('mic', 20)),
@@ -645,44 +653,147 @@ export class FloatingToolbar {
     ]), this.popoverOpts);
   }
 
+  openTablePopover(anchor) {
+    let hoverR = 3, hoverC = 3;
+    const label = el('span', { class: 'field-label', text: 'Insert Table: 3 × 3' });
+    const grid = el('div', { class: 'tbl-picker-grid' });
+    const cells = [];
+
+    const highlight = (rMax, cMax) => {
+      hoverR = rMax;
+      hoverC = cMax;
+      label.textContent = `Insert Table: ${rMax} × ${cMax}`;
+      for (const c of cells) {
+        c.node.classList.toggle('active', c.r <= rMax && c.c <= cMax);
+      }
+    };
+
+    for (let r = 1; r <= 8; r++) {
+      for (let c = 1; c <= 8; c++) {
+        const cell = el('button', {
+          class: 'tbl-picker-cell',
+          title: `${r} × ${c} table`,
+          onpointerenter: () => highlight(r, c),
+          onclick: () => {
+            closePopover();
+            this.onInsertTable?.(r, c);
+          }
+        });
+        cells.push({ r, c, node: cell });
+        grid.appendChild(cell);
+      }
+    }
+    highlight(3, 3);
+
+    const rowsInp = el('input', { class: 'input', type: 'number', min: '1', max: '15', value: '3', style: { height: '32px', width: '62px', padding: '0 8px' } });
+    const colsInp = el('input', { class: 'input', type: 'number', min: '1', max: '12', value: '3', style: { height: '32px', width: '62px', padding: '0 8px' } });
+
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } }, [
+      label,
+      grid,
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
+        rowsInp,
+        el('span', { style: { fontSize: '12px', color: 'var(--text-3)' }, text: '×' }),
+        colsInp,
+        el('button', {
+          class: 'btn btn-primary btn-sm',
+          style: { flex: '1' },
+          text: 'Insert',
+          onclick: () => {
+            const rr = Math.max(1, Math.min(15, parseInt(rowsInp.value, 10) || hoverR));
+            const cc = Math.max(1, Math.min(12, parseInt(colsInp.value, 10) || hoverC));
+            closePopover();
+            this.onInsertTable?.(rr, cc);
+          }
+        })
+      ])
+    ]), this.popoverOpts);
+  }
+
   openShapePopover(anchor) {
     const sh = store.tool.shape;
+    if (!sh.fillMode) sh.fillMode = sh.filled ? 'tint' : 'none';
     const grid = el('div', { class: 'shape-grid' });
     const renderGrid = () => {
       grid.innerHTML = '';
       for (const item of SHAPE_LIST) {
         grid.appendChild(el('button', {
           class: `shape-btn ${sh.kind === item.id ? 'active' : ''}`,
+          style: { width: '40px', height: '38px' },
           title: item.name,
           onclick: () => { sh.kind = item.id; store.saveTool(); renderGrid(); }
-        }, icon(item.icon, 20)));
+        }, icon(item.icon, 19)));
       }
     };
     renderGrid();
 
-    const fillBtn = el('button', { class: `switch ${sh.filled ? 'on' : ''}` });
-    fillBtn.addEventListener('click', () => {
-      sh.filled = !sh.filled;
-      fillBtn.classList.toggle('on', sh.filled);
-      store.saveTool();
-    });
+    const fillRow = el('div', { style: { display: 'flex', gap: '5px' } });
+    const renderFill = () => {
+      fillRow.innerHTML = '';
+      for (const m of [
+        { id: 'none', label: 'Outline' },
+        { id: 'tint', label: 'Soft Tint' },
+        { id: 'solid', label: 'Solid' }
+      ]) {
+        fillRow.appendChild(el('button', {
+          class: `chip ${sh.fillMode === m.id ? 'active' : ''}`,
+          style: { flex: '1', justifyContent: 'center', height: '28px' },
+          text: m.label,
+          onclick: () => {
+            sh.fillMode = m.id;
+            sh.filled = m.id !== 'none';
+            store.saveTool();
+            renderFill();
+          }
+        }));
+      }
+    };
+    renderFill();
 
+    const sizeLbl = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${sh.size}px` });
+    const opLbl = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${Math.round((sh.opacity ?? 1) * 100)}%` });
     const lineTypeRow = this.buildLineTypePicker(sh);
     const wheel = createColorWheel({
       value: sh.color,
       size: 132,
-      onChange: (hex) => { sh.color = hex; store.saveTool(); this.render(); }
+      onChange: (hex) => {
+        sh.color = hex;
+        sh.fillColor = hex;
+        store.saveTool();
+        this.render();
+      }
     });
 
-    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '256px' } }, [
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '276px' } }, [
+      el('span', { class: 'field-label', text: 'Shape Library (tap existing shape to resize/rotate)' }),
       grid,
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Fill Mode' }),
+        fillRow
+      ]),
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Line Type' }),
         lineTypeRow
       ]),
-      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, [
-        el('span', { class: 'field-label', text: 'Soft Tint Fill' }),
-        fillBtn
+      el('div', { class: 'field' }, [
+        el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+          el('span', { class: 'field-label', text: 'Border Thickness' }),
+          sizeLbl
+        ]),
+        el('input', {
+          class: 'range', type: 'range', min: '1', max: '16', step: '0.5', value: sh.size,
+          oninput: (e) => { sh.size = parseFloat(e.target.value); sizeLbl.textContent = `${sh.size}px`; store.saveTool(); }
+        })
+      ]),
+      el('div', { class: 'field' }, [
+        el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+          el('span', { class: 'field-label', text: 'Opacity' }),
+          opLbl
+        ]),
+        el('input', {
+          class: 'range', type: 'range', min: '0.2', max: '1', step: '0.05', value: sh.opacity ?? 1,
+          oninput: (e) => { sh.opacity = parseFloat(e.target.value); opLbl.textContent = `${Math.round(sh.opacity * 100)}%`; store.saveTool(); }
+        })
       ]),
       wheel
     ]), this.popoverOpts);

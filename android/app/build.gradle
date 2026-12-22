@@ -2,6 +2,14 @@ plugins {
     id 'com.android.application'
 }
 
+def envCode = System.getenv("APP_VERSION_CODE")
+def envName = System.getenv("APP_VERSION_NAME")
+def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+def ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+def ksAlias = System.getenv("ANDROID_KEY_ALIAS")
+def ksKeyPass = System.getenv("ANDROID_KEY_PASSWORD")
+def hasReleaseKeystore = ksPath && file(ksPath).exists() && ksPass && ksAlias && ksKeyPass
+
 android {
     namespace 'com.sidnotes.app'
     compileSdk 34
@@ -10,15 +18,28 @@ android {
         applicationId "com.sidnotes.app"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        // Strictly increasing versionCode + matching versionName so every APK updates the existing install in-place!
+        versionCode envCode ? envCode.toInteger() : 100
+        versionName envName ? envName : "1.2.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            // Sign with debug key so APK installs directly on any tablet without Play Store
-            signingConfig signingConfigs.debug
+            // Uses persistent release keystore from GitHub Secrets when configured so Android
+            // upgrades cleanly in-place without uninstalling or losing notes.
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -33,4 +54,3 @@ dependencies {
     implementation 'androidx.webkit:webkit:1.11.0'
     implementation 'com.google.android.material:material:1.12.0'
 }
-

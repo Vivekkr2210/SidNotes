@@ -10,6 +10,8 @@ import {
   unionBounds,
   hitTestStroke,
   hitTestShape,
+  unrotatePoint,
+  rotatePoint,
   splitStrokeByEraser,
   strokeInPolygon,
   shapeInPolygon,
@@ -30,6 +32,7 @@ export class PageCanvasController {
     this.onBeforeMutate = opts.onBeforeMutate || (() => {});
     this.onChange = opts.onChange || (() => {});
     this.onSelectionChange = opts.onSelectionChange || (() => {});
+    this.onShapeSelectionChange = opts.onShapeSelectionChange || (() => {});
     this.onFocus = opts.onFocus || (() => {});
     this.onDuplicatePage = opts.onDuplicatePage || (() => {});
     this.onDeletePage = opts.onDeletePage || (() => {});
@@ -38,6 +41,10 @@ export class PageCanvasController {
     this.snapTimer = null;
     this.selection = null;
     this.lassoAction = null;
+
+    // Interactive selected shape (8 resize handles + rotate handle + drag move)
+    this.selectedShapeId = null;
+    this.shapeAction = null;
 
     // Laser pointer trail state (never saved, never touches undo!)
     this.laserTrails = []; // [{ pts: [{x,y,t}], color, size, mode }]
@@ -214,6 +221,145 @@ export class PageCanvasController {
       ctx.stroke();
       ctx.restore();
     }
+
+    // Selected Shape: crisp rotated bounding box + 8 resize handles + top rotate handle
+    const selSh = this.getSelectedShape();
+    if (selSh) {
+      const geo = this.getShapeHandleGeometry(selSh);
+      const { cx, cy, left, top, w, h, handles, rotHandle, rotation } = geo;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rotation);
+      ctx.translate(-cx, -cy);
+
+      ctx.strokeStyle = '#3B6EF5';
+      ctx.lineWidth = 1.75 / this.zoom;
+      ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
+      ctx.strokeRect(left - 4, top - 4, w + 8, h + 8);
+      ctx.setLineDash([]);
+
+      // Stem line to rotation handle
+      ctx.beginPath();
+      ctx.moveTo(cx, top - 4);
+      ctx.lineTo(rotHandle.localX, rotHandle.localY);
+      ctx.stroke();
+
+      // Rotation handle circle
+      const rhr = 7.5 / this.zoom;
+      ctx.fillStyle = '#3B6EF5';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2 / this.zoom;
+      ctx.beginPath();
+      ctx.arc(rotHandle.localX, rotHandle.localY, rhr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 8 resize handles (corners + edge midpoints)
+      const hs = 6.5 / this.zoom;
+      for (const hd of handles) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#3B6EF5';
+        ctx.lineWidth = 2 / this.zoom;
+        ctx.beginPath();
+        ctx.arc(hd.localX, hd.localY, hs, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  getSelectedShape() {
+    if (!this.selectedShapeId) return null;
+    const sh = (this.page.shapes || []).find((s) => s.id === this.selectedShapeId);
+    if (!sh) {
+      this.selectedShapeId = null;
+      return null;
+    }
+    return sh;
+  }
+
+  getShapeHandleGeometry(sh) {
+    const left = Math.min(sh.x1, sh.x2);
+    const top = Math.min(sh.y1, sh.y2);
+    const w = Math.abs(sh.x2 - sh.x1);
+    const h = Math.abs(sh.y2 - sh.y1);
+    const cx = left + w / 2;
+    const cy = top + h / 2;
+    const rotation = sh.rotation || 0;
+    const pad = 4;
+    const rawHandles = [
+      { id: 'nw', localX: left - pad, localY: top - pad },
+      { id: 'n', localX: cx, localY: top - pad },
+      { id: 'ne', localX: left + w + pad, localY: top - pad },
+      { id: 'e', localX: left + w + pad, localY: cy },
+      { id: 'se', localX: left + w + pad, localY: top + h + pad },
+      { id: 's', localX: cx, localY: top + h + pad },
+      { id: 'sw', localX: left - pad, localY: top + h + pad },
+      { id: 'w', localX: left - pad, localY: cy }
+    ];
+    const handles = rawHandles.map((hd) => {
+      const wp = rotatePoint(hd.localX, hd.localY, cx, cy, rotation);
+      return { ...hd, x: wp.x, y: wp.y };
+    });
+    const rotLocal = { localX: cx, localY: top - pad - 28 / Math.max(0.5, this.zoom) };
+    const rotWorld = rotatePoint(rotLocal.localX, rotLocal.localY, cx, cy, rotation);
+    return { cx, cy, left, top, w, h, rotation, handles, rotHandle: { ...rotLocal, x: rotWorld.x, y: rotWorld.y } };
+  }
+
+  selectShape(shapeId) {
+    this.selectedShapeId = shapeId;
+    this.redrawOverlay();
+    this.emitShapeSelection();
+  }
+
+  clearShapeSelection() {
+    if (!this.selectedShapeId) return;
+    this.selectedShapeId = null;
+    this.redrawOverlay();
+    this.onShapeSelectionChange(null, null, this);
+  }
+
+  emitShapeSelection() {
+    const sh = this.getSelectedShape();
+    if (!sh) {
+      this.onShapeSelectionChange(null, null, this);
+      return;
+    }
+    const left = Math.min(sh.x1, sh.x2);
+    const top = Math.min(sh.y1, sh.y2);
+    const w = Math.abs(sh.x2 - sh.x1);
+    const h = Math.abs(sh.y2 - sh.y1);
+    const rect = this.sheetEl.getBoundingClientRect();
+    this.onShapeSelectionChange({
+      clientCenterX: rect.left + (left + w / 2) * this.zoom,
+      clientTop: rect.top + top * this.zoom,
+      clientBottom: rect.top + (top + h) * this.zoom
+    }, sh, this);
+  }
+
+  duplicateSelectedShape() {
+    const sh = this.getSelectedShape();
+    if (!sh) return;
+    this.onBeforeMutate(this);
+    const clone = deepClone(sh);
+    clone.id = uid('sh');
+    clone.x1 += 24; clone.y1 += 24; clone.x2 += 24; clone.y2 += 24;
+    this.page.shapes.push(clone);
+    this.selectedShapeId = clone.id;
+    this.redrawInk();
+    this.redrawOverlay();
+    this.emitShapeSelection();
+    this.onChange(this);
+  }
+
+  deleteSelectedShape() {
+    if (!this.selectedShapeId) return;
+    this.onBeforeMutate(this);
+    this.page.shapes = this.page.shapes.filter((s) => s.id !== this.selectedShapeId);
+    this.clearShapeSelection();
+    this.redrawInk();
+    this.onChange(this);
   }
 
   // ---- Laser Pointer Animation (Silky-smooth continuous neon beam that ALWAYS fades away) ----
@@ -506,6 +652,12 @@ export class PageCanvasController {
       this.laserActive = null;
       this.ensureLaserLoop();
     }
+    if (this.shapeAction && e.pointerId === this.shapeAction.pointerId) {
+      this.shapeAction = null;
+      this.onChange(this);
+      return;
+    }
+
     if (this.lassoAction && e.pointerId === this.lassoAction.pointerId) {
       this.lassoAction = null;
     }
@@ -594,18 +746,64 @@ export class PageCanvasController {
     }
 
     if (activeTool === 'shape') {
+      const hitR = 16 / this.zoom;
+      // 1. Check handles of currently selected shape first (rotate, 8 resize, or drag inside)
+      const selSh = this.getSelectedShape();
+      if (selSh) {
+        const geo = this.getShapeHandleGeometry(selSh);
+        if (Math.hypot(pt.x - geo.rotHandle.x, pt.y - geo.rotHandle.y) <= hitR) {
+          this.onBeforeMutate(this);
+          this.shapeAction = { mode: 'rotate', pointerId: e.pointerId, shape: selSh, cx: geo.cx, cy: geo.cy };
+          return;
+        }
+        for (const hd of geo.handles) {
+          if (Math.hypot(pt.x - hd.x, pt.y - hd.y) <= hitR) {
+            this.onBeforeMutate(this);
+            this.shapeAction = {
+              mode: 'resize',
+              handle: hd.id,
+              pointerId: e.pointerId,
+              shape: selSh,
+              orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2, cx: geo.cx, cy: geo.cy, rotation: geo.rotation }
+            };
+            return;
+          }
+        }
+        if (hitTestShape(selSh, pt.x, pt.y, 10 / this.zoom, true)) {
+          this.onBeforeMutate(this);
+          this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: selSh, lastPt: pt };
+          return;
+        }
+        this.clearShapeSelection();
+      }
+
+      // 2. Check if user tapped an existing shape to select & edit it
+      const existing = [...(this.page.shapes || [])].reverse().find((s) => hitTestShape(s, pt.x, pt.y, 10 / this.zoom, true));
+      if (existing) {
+        this.selectShape(existing.id);
+        this.onBeforeMutate(this);
+        this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: existing, lastPt: pt };
+        return;
+      }
+
+      // 3. Otherwise start drawing a brand-new shape (always defaults zOrder: 'back' under ink!)
+      const sc = store.tool.shape;
       this.drawSession = {
         mode: 'shape',
         pointerId: e.pointerId,
         shape: {
           id: uid('sh'),
-          shape: store.tool.shape.kind,
-          lineType: store.tool.shape.lineType || 'solid',
+          shape: sc.kind,
+          lineType: sc.lineType || 'solid',
           x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y,
-          color: store.tool.shape.color,
-          size: store.tool.shape.size,
-          fill: store.tool.shape.filled ? `${store.tool.shape.color}22` : 'none',
-          opacity: 1
+          color: sc.color,
+          fillMode: sc.fillMode || (sc.filled ? 'tint' : 'none'),
+          fillColor: sc.fillColor || sc.color,
+          size: sc.size,
+          opacity: sc.opacity ?? 1,
+          cornerRadius: sc.cornerRadius ?? 16,
+          rotation: 0,
+          zOrder: sc.zOrder || 'back'
         }
       };
       this.redrawLive();
@@ -676,6 +874,53 @@ export class PageCanvasController {
         }
       }
       this.ensureLaserLoop();
+      return;
+    }
+
+    if (this.shapeAction && e.pointerId === this.shapeAction.pointerId) {
+      const pt = this.clientToPage(e.clientX, e.clientY);
+      const act = this.shapeAction;
+      const sh = act.shape;
+      if (act.mode === 'drag') {
+        const dx = pt.x - act.lastPt.x;
+        const dy = pt.y - act.lastPt.y;
+        act.lastPt = pt;
+        sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy;
+      } else if (act.mode === 'rotate') {
+        let ang = Math.atan2(pt.y - act.cy, pt.x - act.cx) + Math.PI / 2;
+        if (e.shiftKey) {
+          const step = Math.PI / 12; // 15° snap
+          ang = Math.round(ang / step) * step;
+        }
+        sh.rotation = ang;
+      } else if (act.mode === 'resize') {
+        const o = act.orig;
+        const lp = unrotatePoint(pt.x, pt.y, o.cx, o.cy, o.rotation);
+        let left = Math.min(o.x1, o.x2);
+        let top = Math.min(o.y1, o.y2);
+        let right = Math.max(o.x1, o.x2);
+        let bottom = Math.max(o.y1, o.y2);
+        const h = act.handle;
+        if (h.includes('w')) left = Math.min(right - 16, lp.x);
+        if (h.includes('e')) right = Math.max(left + 16, lp.x);
+        if (h.includes('n')) top = Math.min(bottom - 16, lp.y);
+        if (h.includes('s')) bottom = Math.max(top + 16, lp.y);
+        if (e.shiftKey && (h === 'nw' || h === 'ne' || h === 'sw' || h === 'se')) {
+          const size = Math.max(right - left, bottom - top);
+          if (h.includes('w')) left = right - size; else right = left + size;
+          if (h.includes('n')) top = bottom - size; else bottom = top + size;
+        }
+        // Preserve direction for lines/arrows if unflipped
+        const flipX = o.x1 > o.x2;
+        const flipY = o.y1 > o.y2;
+        sh.x1 = flipX ? right : left;
+        sh.x2 = flipX ? left : right;
+        sh.y1 = flipY ? bottom : top;
+        sh.y2 = flipY ? top : bottom;
+      }
+      this.redrawInk();
+      this.redrawOverlay();
+      this.emitShapeSelection();
       return;
     }
 
@@ -771,6 +1016,12 @@ export class PageCanvasController {
       return;
     }
 
+    if (this.shapeAction && e.pointerId === this.shapeAction.pointerId) {
+      this.shapeAction = null;
+      this.onChange(this);
+      return;
+    }
+
     if (this.lassoAction && e.pointerId === this.lassoAction.pointerId) {
       this.lassoAction = null;
       this.onChange(this);
@@ -806,10 +1057,13 @@ export class PageCanvasController {
       this.onChange(this);
     } else if (session.mode === 'shape') {
       const sh = session.shape;
-      if (Math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1) > 6) {
+      if (Math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1) > 8) {
         this.onBeforeMutate(this);
         this.page.shapes.push(sh);
+        this.selectedShapeId = sh.id;
         this.redrawInk();
+        this.redrawOverlay();
+        this.emitShapeSelection();
         this.onChange(this);
       }
       this.redrawLive();

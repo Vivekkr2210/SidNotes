@@ -73,21 +73,29 @@ export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
   const ctx = sizeCanvasDpr(canvas, page.width, page.height, dpr);
   ctx.clearRect(0, 0, page.width, page.height);
 
-  // Render highlighters first so ink stays crisp on top
+  // 1. Default shapes render UNDER ink so pen drawings & highlights ALWAYS stay on top!
+  for (const sh of page.shapes || []) {
+    if (hiddenIds && hiddenIds.has(sh.id)) continue;
+    if (sh.zOrder !== 'front') drawShape(ctx, sh);
+  }
+
+  // 2. Highlighters (multiply blend sits cleanly under pen ink)
   const strokes = page.strokes || [];
   for (const s of strokes) {
     if (hiddenIds && hiddenIds.has(s.id)) continue;
     if (s.tool === 'highlighter') drawStroke(ctx, s);
   }
+
+  // 3. Pen & pencil strokes ALWAYS crisp on top of shapes & highlighters
   for (const s of strokes) {
     if (hiddenIds && hiddenIds.has(s.id)) continue;
     if (s.tool !== 'highlighter') drawStroke(ctx, s);
   }
 
-  // Render geometric shapes
+  // 4. Optional shapes explicitly brought to front layer
   for (const sh of page.shapes || []) {
     if (hiddenIds && hiddenIds.has(sh.id)) continue;
-    drawShape(ctx, sh);
+    if (sh.zOrder === 'front') drawShape(ctx, sh);
   }
 }
 
@@ -118,13 +126,12 @@ export async function renderPageToCanvas(page, scale = 1, options = {}) {
     }
   }
 
-  // 2. Highlighters first (multiply against bg)
-  const strokes = page.strokes || [];
-  for (const s of strokes) {
-    if (s.tool === 'highlighter') drawStroke(ctx, s);
+  // 2. Default shapes UNDER ink so drawings stay clearly on top!
+  for (const sh of page.shapes || []) {
+    if (sh.zOrder !== 'front') drawShape(ctx, sh);
   }
 
-  // 3. Images & stickers behind ink? Usually rich items draw cleanly above bg
+  // 3. Images, stickers, tables & text boxes
   for (const item of page.items || []) {
     if (item.type === 'image' && item.assetId) {
       const img = await loadAssetImage(item.assetId);
@@ -134,20 +141,87 @@ export async function renderPageToCanvas(page, scale = 1, options = {}) {
       if (img) ctx.drawImage(img, item.x, item.y, item.w, item.h);
     } else if (item.type === 'text') {
       drawTextItem(ctx, item);
+    } else if (item.type === 'table') {
+      drawTableItem(ctx, item);
     }
   }
 
-  // 4. Pen & pencil strokes
+  // 4. Highlighters (multiply against bg/shapes/tables)
+  const strokes = page.strokes || [];
+  for (const s of strokes) {
+    if (s.tool === 'highlighter') drawStroke(ctx, s);
+  }
+
+  // 5. Pen & pencil strokes crisp on top!
   for (const s of strokes) {
     if (s.tool !== 'highlighter') drawStroke(ctx, s);
   }
 
-  // 5. Shapes
+  // 6. Optional front-layer shapes
   for (const sh of page.shapes || []) {
-    drawShape(ctx, sh);
+    if (sh.zOrder === 'front') drawShape(ctx, sh);
   }
 
   return out;
+}
+
+function drawTableItem(ctx, item) {
+  const rows = Math.max(1, item.rows || 3);
+  const cols = Math.max(1, item.cols || 3);
+  const x = item.x;
+  const y = item.y;
+  const w = item.w || 480;
+  const h = item.h || 180;
+  const cw = w / cols;
+  const rh = h / rows;
+  const borderColor = item.borderColor || '#94A3B8';
+  const headerBg = item.headerBg || 'rgba(59, 110, 245, 0.14)';
+  const hasHeader = item.headerRow !== false;
+  const cells = item.cells || [];
+
+  ctx.save();
+  // Base white fill so table reads clearly over lines/grid
+  ctx.fillStyle = item.bgColor || '#FFFFFF';
+  ctx.fillRect(x, y, w, h);
+
+  if (hasHeader) {
+    ctx.fillStyle = headerBg;
+    ctx.fillRect(x, y, w, rh);
+  }
+
+  // Cell text
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = item.textColor || '#1E293B';
+  for (let r = 0; r < rows; r++) {
+    ctx.font = `${(hasHeader && r === 0) ? '700' : '400'} ${item.fontSize || 15}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    for (let c = 0; c < cols; c++) {
+      const val = String((cells[r] && cells[r][c]) || '');
+      if (!val) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x + c * cw + 6, y + r * rh + 2, Math.max(8, cw - 12), Math.max(8, rh - 4));
+      ctx.clip();
+      ctx.fillText(val, x + c * cw + 8, y + r * rh + rh / 2);
+      ctx.restore();
+    }
+  }
+
+  // Borders
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = Math.max(1, item.borderWidth || 1.5);
+  ctx.strokeRect(x, y, w, h);
+  ctx.beginPath();
+  for (let r = 1; r < rows; r++) {
+    ctx.moveTo(x, y + r * rh);
+    ctx.lineTo(x + w, y + r * rh);
+  }
+  for (let c = 1; c < cols; c++) {
+    ctx.moveTo(x + c * cw, y);
+    ctx.lineTo(x + c * cw, y + h);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawTextItem(ctx, item) {

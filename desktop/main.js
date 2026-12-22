@@ -75,6 +75,19 @@ async function createWindow() {
 
 app.whenReady().then(createWindow);
 
+// Single-instance lock so launching/updating focuses existing window cleanly
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.on('window-all-closed', () => {
   if (localServer) localServer.close();
   if (process.platform !== 'darwin') app.quit();

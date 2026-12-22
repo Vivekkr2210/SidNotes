@@ -76,7 +76,19 @@ const PATHS = {
   dockBottom: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6" y="14" width="12" height="4" rx="1" fill="currentColor" stroke="none"/>',
   dockLeft: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6" y="6" width="4" height="12" rx="1" fill="currentColor" stroke="none"/>',
   dockRight: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="14" y="6" width="4" height="12" rx="1" fill="currentColor" stroke="none"/>',
-  layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>'
+  layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>',
+  curvedArrow: '<path d="M4 18C4 9 11 6 19 6"/><path d="m15 2 5 4-5 4"/>',
+  elbow: '<path d="M4 18V8a2 2 0 0 1 2-2h14"/><path d="m16 2 4 4-4 4"/>',
+  rightTriangle: '<path d="M5 4v16h15z"/>',
+  pentagon: '<path d="M12 3 21 9.5 17.5 20h-11L3 9.5z"/>',
+  hexagon: '<path d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/>',
+  parallelogram: '<path d="M7 6h13l-3 12H4z"/>',
+  trapezoid: '<path d="M6.5 6h11L21 18H3z"/>',
+  heart: '<path d="M12 20s-7.5-4.7-7.5-10.2A4.3 4.3 0 0 1 12 6.8a4.3 4.3 0 0 1 7.5 3C19.5 15.3 12 20 12 20z"/>',
+  callout: '<path d="M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 4v-4H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16M15 4v16"/>',
+  rotate: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+  layers: '<path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>'
 };
 
 export function iconSvg(name, size = 20, strokeWidth = 1.9) {

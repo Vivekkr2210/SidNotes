@@ -127,6 +127,41 @@ export class MediaLayer {
     this.onChange();
   }
 
+  addTableItem(rows = 3, cols = 3) {
+    const page = this.getPage();
+    if (!page) return;
+    this.onBeforeMutate();
+    const r = Math.max(1, Math.min(15, rows));
+    const c = Math.max(1, Math.min(12, cols));
+    const w = Math.min(page.width - 80, Math.max(260, c * 140));
+    const h = Math.max(100, r * 48);
+    const cells = Array.from({ length: r }, (_, ri) =>
+      Array.from({ length: c }, (_, ci) => (ri === 0 ? `Header ${ci + 1}` : ''))
+    );
+    const item = {
+      id: uid('tbl'),
+      type: 'table',
+      x: Math.round((page.width - w) / 2),
+      y: Math.round(Math.min(180, (page.height - h) / 2)),
+      w,
+      h,
+      rows: r,
+      cols: c,
+      cells,
+      headerRow: true,
+      headerBg: 'rgba(59, 110, 245, 0.14)',
+      borderColor: '#94A3B8',
+      borderWidth: 1.5,
+      bgColor: '#FFFFFF',
+      textColor: '#1E293B',
+      fontSize: 15
+    };
+    page.items.push(item);
+    this.selectedId = item.id;
+    this.render();
+    this.onChange();
+  }
+
   render() {
     const page = this.getPage();
     this.layerEl.innerHTML = '';
@@ -202,6 +237,9 @@ export class MediaLayer {
     } else if (item.type === 'sticker') {
       wrapper.insertAdjacentHTML('beforeend', item.svg || '');
       wrapper.appendChild(this.buildSimpleBar(item));
+    } else if (item.type === 'table') {
+      wrapper.appendChild(this.buildTableContent(item));
+      wrapper.appendChild(this.buildTableBar(item));
     }
 
     // Resize handle
@@ -300,6 +338,183 @@ export class MediaLayer {
     return bar;
   }
 
+  buildTableContent(item) {
+    const rows = Math.max(1, item.rows || 3);
+    const cols = Math.max(1, item.cols || 3);
+    const cells = item.cells || [];
+    const table = el('table', {
+      class: 'sn-table',
+      style: {
+        width: '100%',
+        height: '100%',
+        borderCollapse: 'collapse',
+        tableLayout: 'fixed',
+        background: item.bgColor || '#FFFFFF',
+        color: item.textColor || '#1E293B',
+        fontSize: `${item.fontSize || 15}px`
+      }
+    });
+    const tbody = el('tbody');
+    for (let r = 0; r < rows; r++) {
+      const tr = el('tr');
+      for (let c = 0; c < cols; c++) {
+        const isHdr = item.headerRow !== false && r === 0;
+        const td = el('td', {
+          class: 'sn-table-cell',
+          contenteditable: 'true',
+          spellcheck: 'false',
+          style: {
+            border: `${item.borderWidth || 1.5}px solid ${item.borderColor || '#94A3B8'}`,
+            background: isHdr ? (item.headerBg || 'rgba(59, 110, 245, 0.14)') : 'transparent',
+            fontWeight: isHdr ? '700' : '400',
+            padding: '4px 7px',
+            verticalAlign: 'middle',
+            outline: 'none'
+          }
+        });
+        td.innerText = (cells[r] && cells[r][c]) || '';
+        td.addEventListener('pointerdown', (e) => {
+          // Allow selecting/editing cell text cleanly without dragging the table
+          if (this.selectedId === item.id) e.stopPropagation();
+        });
+        td.addEventListener('focus', () => {
+          if (this.selectedId !== item.id) {
+            this.selectedId = item.id;
+            this.renderSelectionVisuals();
+          }
+        });
+        td.addEventListener('input', () => {
+          if (!item.cells) item.cells = [];
+          while (item.cells.length <= r) item.cells.push([]);
+          item.cells[r][c] = td.innerText;
+          this.onChange();
+        });
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    return table;
+  }
+
+  buildTableBar(item) {
+    const syncCells = () => {
+      if (!item.cells) item.cells = [];
+      while (item.cells.length < item.rows) item.cells.push(Array(item.cols).fill(''));
+      item.cells.length = item.rows;
+      for (let r = 0; r < item.rows; r++) {
+        if (!Array.isArray(item.cells[r])) item.cells[r] = [];
+        while (item.cells[r].length < item.cols) item.cells[r].push('');
+        item.cells[r].length = item.cols;
+      }
+    };
+
+    const bar = el('div', { class: 'media-item-bar' }, [
+      el('button', {
+        class: 'media-bar-btn', title: 'Add row', text: '+R',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.onBeforeMutate();
+          item.rows = Math.min(15, (item.rows || 3) + 1);
+          item.h = Math.round(item.h + 44);
+          syncCells(); this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: 'media-bar-btn', title: 'Remove last row', text: '−R',
+        onclick: (e) => {
+          e.stopPropagation();
+          if ((item.rows || 3) <= 1) return;
+          this.onBeforeMutate();
+          item.rows -= 1;
+          item.h = Math.max(48, Math.round(item.h - 40));
+          syncCells(); this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: 'media-bar-btn', title: 'Add column', text: '+C',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.onBeforeMutate();
+          item.cols = Math.min(12, (item.cols || 3) + 1);
+          item.w = Math.min(860, Math.round(item.w + 110));
+          syncCells(); this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: 'media-bar-btn', title: 'Remove last column', text: '−C',
+        onclick: (e) => {
+          e.stopPropagation();
+          if ((item.cols || 3) <= 1) return;
+          this.onBeforeMutate();
+          item.cols -= 1;
+          item.w = Math.max(120, Math.round(item.w - 90));
+          syncCells(); this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: `media-bar-btn ${item.headerRow !== false ? 'active' : ''}`,
+        title: 'Toggle header row', text: 'Hdr',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.onBeforeMutate();
+          item.headerRow = item.headerRow === false;
+          this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: 'media-bar-btn',
+        title: 'Cycle header tint', text: 'Tint',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.onBeforeMutate();
+          const tints = [
+            'rgba(59, 110, 245, 0.14)',
+            'rgba(16, 185, 129, 0.15)',
+            'rgba(245, 158, 11, 0.18)',
+            'rgba(239, 68, 68, 0.14)',
+            'rgba(139, 92, 246, 0.15)',
+            'rgba(15, 23, 42, 0.08)'
+          ];
+          const i = tints.indexOf(item.headerBg || tints[0]);
+          item.headerBg = tints[(i + 1) % tints.length];
+          this.render(); this.onChange();
+        }
+      }),
+      el('input', {
+        type: 'color',
+        value: item.borderColor || '#94A3B8',
+        title: 'Border color',
+        style: { width: '24px', height: '24px', border: 'none', background: 'transparent', padding: '0', cursor: 'pointer' },
+        oninput: (e) => {
+          item.borderColor = e.target.value;
+          this.render(); this.onChange();
+        }
+      }),
+      el('button', {
+        class: 'media-bar-btn',
+        title: 'Duplicate table',
+        onclick: (e) => {
+          e.stopPropagation();
+          const page = this.getPage();
+          if (!page) return;
+          this.onBeforeMutate();
+          const clone = { ...item, id: uid('tbl'), x: item.x + 24, y: item.y + 24, cells: JSON.parse(JSON.stringify(item.cells || [])) };
+          page.items.push(clone);
+          this.selectedId = clone.id;
+          this.render(); this.onChange();
+        }
+      }, icon('copy', 14)),
+      el('button', {
+        class: 'media-bar-btn danger',
+        title: 'Delete table',
+        onclick: (e) => { e.stopPropagation(); this.deleteItem(item.id); }
+      }, icon('trash', 14))
+    ]);
+    bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+    return bar;
+  }
+
   buildSimpleBar(item) {
     const bar = el('div', { class: 'media-item-bar' }, [
       el('button', {
@@ -381,10 +596,11 @@ export class MediaLayer {
       const dy = (ev.clientY - startY) / zoom;
       const nextW = Math.max(60, Math.round(origW + dx));
       item.w = nextW;
-      if (item.type === 'text') {
-        item.h = Math.max(38, Math.round(origH + dy));
+      if (item.type === 'text' || item.type === 'table') {
+        item.h = Math.max(item.type === 'table' ? 48 : 38, Math.round(origH + dy));
         wrapper.style.width = `${item.w}px`;
-        wrapper.style.minHeight = `${item.h}px`;
+        if (item.type === 'table') wrapper.style.height = `${item.h}px`;
+        else wrapper.style.minHeight = `${item.h}px`;
       } else {
         item.h = Math.max(40, Math.round(nextW * aspect));
         wrapper.style.width = `${item.w}px`;

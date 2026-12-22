@@ -49,6 +49,8 @@ export class EditorView {
     this.history = []; // [{ pageId, strokes, shapes, items }]
     this.redoStack = [];
     this.activeSelectionCtrl = null;
+    this.activeShapeCtrl = null;
+    this.activeShape = null;
 
     this.toolbar = null;
     this.audioDrawer = null;
@@ -115,6 +117,8 @@ export class EditorView {
     this.toolbar = null;
     this.audioDrawer = null;
     this.activeSelectionCtrl = null;
+    this.activeShapeCtrl = null;
+    this.activeShape = null;
   }
 
   async closeAndReturn() {
@@ -158,6 +162,9 @@ export class EditorView {
 
     if (this.activeSelectionCtrl?.selection) {
       this.activeSelectionCtrl.emitSelection();
+    }
+    if (this.activeShapeCtrl?.selectedShapeId) {
+      this.activeShapeCtrl.emitShapeSelection();
     }
 
     clearTimeout(this._sharpTimer);
@@ -329,6 +336,10 @@ export class EditorView {
     ]);
     this.stageEl.appendChild(this.lassoBar);
 
+    // Floating Shape Inspector Bar (shown when a shape is selected via Shape tool)
+    this.shapeBar = el('div', { class: 'shape-bar hidden' });
+    this.stageEl.appendChild(this.shapeBar);
+
     // Floating Page Indicator Pill
     this.pageNavLabel = el('span', { text: '1 / 1' });
     const pageNav = el('div', { class: 'page-nav-pill' }, [
@@ -349,10 +360,15 @@ export class EditorView {
         this.currentCtrl?.mediaLayer.addStickerItem(svg, w, h);
         this.currentCtrl?.syncTouchAction();
       },
+      onInsertTable: (rows, cols) => {
+        this.currentCtrl?.mediaLayer.addTableItem(rows, cols);
+        this.currentCtrl?.syncTouchAction();
+      },
       onToggleAudio: () => this.audioDrawer?.toggle(),
       onToolChange: () => {
         for (const c of this.controllers) {
           c.clearSelection();
+          c.clearShapeSelection();
           c.mediaLayer.clearSelection();
           c.syncTouchAction();
         }
@@ -412,6 +428,7 @@ export class EditorView {
       onBeforeMutate: (ctrl) => this.pushSnapshot(ctrl.page),
       onChange: (ctrl) => this.markDirty(ctrl.page),
       onSelectionChange: (rect, ctrl) => this.updateLassoBar(rect, ctrl),
+      onShapeSelectionChange: (rect, shape, ctrl) => this.updateShapeBar(rect, shape, ctrl),
       onDuplicatePage: (i) => this.duplicatePage(i),
       onDeletePage: (i) => this.removePage(i)
     });
@@ -445,6 +462,7 @@ export class EditorView {
     ctrl.page.shapes = prev.shapes;
     ctrl.page.items = prev.items;
     ctrl.clearSelection();
+    ctrl.clearShapeSelection();
     ctrl.redrawInk();
     ctrl.mediaLayer.render();
     this.markDirty(ctrl.page);
@@ -467,6 +485,7 @@ export class EditorView {
     ctrl.page.shapes = next.shapes;
     ctrl.page.items = next.items;
     ctrl.clearSelection();
+    ctrl.clearShapeSelection();
     ctrl.redrawInk();
     ctrl.mediaLayer.render();
     this.markDirty(ctrl.page);
@@ -513,6 +532,151 @@ export class EditorView {
     this.lassoBar.style.left = `${left}px`;
     this.lassoBar.style.top = `${top}px`;
     this.lassoBar.classList.remove('hidden');
+  }
+
+  updateShapeBar(rect, shape, ctrl) {
+    if (!rect || !shape) {
+      if (this.activeShapeCtrl === ctrl) {
+        this.activeShapeCtrl = null;
+        this.activeShape = null;
+        this.shapeBar.classList.add('hidden');
+      }
+      return;
+    }
+    this.activeShapeCtrl = ctrl;
+    this.activeShape = shape;
+    this.shapeBar.innerHTML = '';
+
+    const mutate = (fn) => {
+      this.pushSnapshot(ctrl.page);
+      fn();
+      ctrl.redrawInk();
+      ctrl.redrawOverlay();
+      this.markDirty(ctrl.page);
+      this.updateShapeBar(rect, shape, ctrl);
+    };
+
+    const strokeDot = el('span', { class: 'shape-bar-dot', style: { background: shape.color || '#3B6EF5' } });
+    const strokeBtn = el('button', {
+      title: 'Border color',
+      onclick: () => {
+        const wheel = createColorWheel({
+          value: shape.color || '#3B6EF5',
+          size: 136,
+          onChange: (hex) => {
+            shape.color = hex;
+            strokeDot.style.background = hex;
+            ctrl.redrawInk();
+            this.markDirty(ctrl.page);
+          }
+        });
+        openPopover(strokeBtn, wheel, { placement: 'top', align: 'center' });
+      }
+    }, [strokeDot, 'Line']);
+
+    const fillBtn = el('button', {
+      title: 'Fill mode & color',
+      onclick: () => {
+        const modeRow = el('div', { style: { display: 'flex', gap: '5px' } });
+        const renderModes = () => {
+          modeRow.innerHTML = '';
+          for (const m of [{ id: 'none', label: 'None' }, { id: 'tint', label: 'Tint' }, { id: 'solid', label: 'Solid' }]) {
+            modeRow.appendChild(el('button', {
+              class: `chip ${(shape.fillMode || 'none') === m.id ? 'active' : ''}`,
+              style: { flex: '1', justifyContent: 'center' },
+              text: m.label,
+              onclick: () => {
+                shape.fillMode = m.id;
+                if (!shape.fillColor) shape.fillColor = shape.color || '#3B6EF5';
+                ctrl.redrawInk();
+                this.markDirty(ctrl.page);
+                renderModes();
+              }
+            }));
+          }
+        };
+        renderModes();
+        const wheel = createColorWheel({
+          value: shape.fillColor || shape.color || '#3B6EF5',
+          size: 132,
+          onChange: (hex) => {
+            shape.fillColor = hex;
+            if (!shape.fillMode || shape.fillMode === 'none') shape.fillMode = 'tint';
+            ctrl.redrawInk();
+            this.markDirty(ctrl.page);
+            renderModes();
+          }
+        });
+        openPopover(fillBtn, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '216px' } }, [modeRow, wheel]), { placement: 'top', align: 'center' });
+      }
+    }, 'Fill');
+
+    const styleBtn = el('button', {
+      title: 'Size, dash, opacity & corner radius',
+      onclick: () => {
+        const sLbl = el('span', { style: { fontWeight: '700', fontSize: '11.5px' }, text: `${shape.size || 3}px` });
+        const oLbl = el('span', { style: { fontWeight: '700', fontSize: '11.5px' }, text: `${Math.round((shape.opacity ?? 1) * 100)}%` });
+        const dashRow = el('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } });
+        const renderDash = () => {
+          dashRow.innerHTML = '';
+          for (const d of ['solid', 'dashed', 'dotted', 'dashdot']) {
+            dashRow.appendChild(el('button', {
+              class: `chip ${(shape.lineType || 'solid') === d ? 'active' : ''}`,
+              text: d,
+              onclick: () => { shape.lineType = d; ctrl.redrawInk(); this.markDirty(ctrl.page); renderDash(); }
+            }));
+          }
+        };
+        renderDash();
+        openPopover(styleBtn, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '220px' } }, [
+          dashRow,
+          el('div', { class: 'field' }, [
+            el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [el('span', { class: 'field-label', text: 'Width' }), sLbl]),
+            el('input', {
+              class: 'range', type: 'range', min: '1', max: '18', step: '0.5', value: shape.size || 3,
+              oninput: (e) => { shape.size = parseFloat(e.target.value); sLbl.textContent = `${shape.size}px`; ctrl.redrawInk(); this.markDirty(ctrl.page); }
+            })
+          ]),
+          el('div', { class: 'field' }, [
+            el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [el('span', { class: 'field-label', text: 'Opacity' }), oLbl]),
+            el('input', {
+              class: 'range', type: 'range', min: '0.15', max: '1', step: '0.05', value: shape.opacity ?? 1,
+              oninput: (e) => { shape.opacity = parseFloat(e.target.value); oLbl.textContent = `${Math.round(shape.opacity * 100)}%`; ctrl.redrawInk(); this.markDirty(ctrl.page); }
+            })
+          ]),
+          shape.shape === 'roundRect' ? el('div', { class: 'field' }, [
+            el('span', { class: 'field-label', text: 'Corner Radius' }),
+            el('input', {
+              class: 'range', type: 'range', min: '2', max: '60', step: '2', value: shape.cornerRadius ?? 16,
+              oninput: (e) => { shape.cornerRadius = parseInt(e.target.value, 10); ctrl.redrawInk(); this.markDirty(ctrl.page); }
+            })
+          ]) : null
+        ]), { placement: 'top', align: 'center' });
+      }
+    }, 'Style');
+
+    const isFront = shape.zOrder === 'front';
+    const layerBtn = el('button', {
+      class: isFront ? 'active' : '',
+      title: isFront ? 'Currently above ink — click to send behind ink' : 'Currently behind ink — click to bring above ink',
+      onclick: () => mutate(() => { shape.zOrder = isFront ? 'back' : 'front'; })
+    }, [icon('layers', 13), isFront ? 'Front' : 'Behind Ink']);
+
+    this.shapeBar.append(
+      strokeBtn,
+      fillBtn,
+      styleBtn,
+      layerBtn,
+      el('button', { title: 'Duplicate shape', onclick: () => ctrl.duplicateSelectedShape() }, icon('copy', 14)),
+      el('button', { class: 'danger', title: 'Delete shape', onclick: () => ctrl.deleteSelectedShape() }, icon('trash', 14))
+    );
+
+    const sr = this.stageEl.getBoundingClientRect();
+    const left = Math.max(190, Math.min(sr.width - 190, rect.clientCenterX - sr.left));
+    const top = Math.max(54, rect.clientTop - sr.top - 42);
+    this.shapeBar.style.left = `${left}px`;
+    this.shapeBar.style.top = `${top}px`;
+    this.shapeBar.classList.remove('hidden');
   }
 
   updateAudioBadge() {
@@ -1139,6 +1303,9 @@ export class EditorView {
       if (this.activeSelectionCtrl?.selection) {
         this.activeSelectionCtrl.emitSelection();
       }
+      if (this.activeShapeCtrl?.selectedShapeId) {
+        this.activeShapeCtrl.emitShapeSelection();
+      }
     };
     this.scrollerEl.addEventListener('scroll', this._onScroll, { passive: true });
 
@@ -1242,7 +1409,10 @@ export class EditorView {
       }
       if (inEditable) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (this.activeSelectionCtrl?.selection) {
+        if (this.activeShapeCtrl?.selectedShapeId) {
+          e.preventDefault();
+          this.activeShapeCtrl.deleteSelectedShape();
+        } else if (this.activeSelectionCtrl?.selection) {
           e.preventDefault();
           this.activeSelectionCtrl.deleteSelection();
         } else if (this.currentCtrl?.mediaLayer?.selectedId) {

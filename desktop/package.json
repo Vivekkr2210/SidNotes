@@ -1,6 +1,6 @@
 {
   "name": "sidnotes-desktop",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "SidNotes — Offline tablet & PC note-taking studio with live sync",
   "main": "main.js",
   "author": "Vivek",
@@ -37,14 +37,18 @@
       ]
     },
     "nsis": {
-      "artifactName": "SidNotes-${version}-Setup.exe",
+      "guid": "9b6e2f84-7c41-4d39-a825-3f7e1c0b9a42",
+      "artifactName": "SidNotes-Setup.exe",
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "shortcutName": "SidNotes"
     },
     "portable": {
-      "artifactName": "SidNotes-${version}-Portable.exe"
+      "artifactName": "SidNotes-Portable.exe"
     }
   }
 }

@@ -73,36 +73,65 @@ export function hitTestStroke(stroke, x, y, radius = 12) {
   return false;
 }
 
-export function hitTestShape(sh, x, y, radius = 12) {
-  const { shape, x1, y1, x2, y2 } = sh;
+export function unrotatePoint(px, py, cx, cy, rotation = 0) {
+  if (!rotation) return { x: px, y: py };
+  const cos = Math.cos(-rotation);
+  const sin = Math.sin(-rotation);
+  const dx = px - cx;
+  const dy = py - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+}
+
+export function rotatePoint(px, py, cx, cy, rotation = 0) {
+  if (!rotation) return { x: px, y: py };
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const dx = px - cx;
+  const dy = py - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+}
+
+export function hitTestShape(sh, x, y, radius = 12, allowInterior = false) {
+  const { shape, x1, y1, x2, y2, rotation = 0 } = sh;
   const hitR = radius + (sh.size || 3) * 0.6;
   const left = Math.min(x1, x2);
   const top = Math.min(y1, y2);
   const w = Math.abs(x2 - x1);
   const h = Math.abs(y2 - y1);
+  const cx = left + w / 2;
+  const cy = top + h / 2;
 
-  if (shape === 'line' || shape === 'arrow' || shape === 'darrow') {
-    return distToSegment(x, y, x1, y1, x2, y2) <= hitR;
+  const pt = unrotatePoint(x, y, cx, cy, rotation);
+  const px = pt.x, py = pt.y;
+
+  if (shape === 'line' || shape === 'arrow' || shape === 'darrow' || shape === 'curvedArrow' || shape === 'elbow') {
+    if (shape === 'elbow') {
+      const midX = x1 + (x2 - x1) * 0.5;
+      return (
+        distToSegment(px, py, x1, y1, midX, y1) <= hitR ||
+        distToSegment(px, py, midX, y1, midX, y2) <= hitR ||
+        distToSegment(px, py, midX, y2, x2, y2) <= hitR
+      );
+    }
+    return distToSegment(px, py, x1, y1, x2, y2) <= hitR;
   }
-  if (sh.fill && sh.fill !== 'none' && sh.fill !== 'transparent') {
-    if (x >= left - hitR && x <= left + w + hitR && y >= top - hitR && y <= top + h + hitR) return true;
+  const hasFill = (sh.fillMode && sh.fillMode !== 'none') || (sh.fill && sh.fill !== 'none' && sh.fill !== 'transparent');
+  if (hasFill || allowInterior) {
+    if (px >= left - hitR && px <= left + w + hitR && py >= top - hitR && py <= top + h + hitR) return true;
   }
   if (shape === 'circle') {
-    const cx = left + w / 2;
-    const cy = top + h / 2;
     const rx = Math.max(1, w / 2);
     const ry = Math.max(1, h / 2);
-    const d = Math.hypot((x - cx) / rx, (y - cy) / ry);
+    const d = Math.hypot((px - cx) / rx, (py - cy) / ry);
     return Math.abs(d - 1) <= hitR / Math.max(16, Math.min(rx, ry));
   }
-  // Box edges check for rect/roundRect/triangle/diamond/star
   const edges = [
     [left, top, left + w, top],
     [left + w, top, left + w, top + h],
     [left + w, top + h, left, top + h],
     [left, top + h, left, top]
   ];
-  return edges.some(([ax, ay, bx, by]) => distToSegment(x, y, ax, ay, bx, by) <= hitR);
+  return edges.some(([ax, ay, bx, by]) => distToSegment(px, py, ax, ay, bx, by) <= hitR);
 }
 
 /**
