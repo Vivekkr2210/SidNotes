@@ -1,7 +1,7 @@
 // Library View — Folders, Tags, Search, Sort, Grid/List, Context Menus & Quick Create
 import { el, uid, formatRelativeDate, showToast, deepClone } from '../utils.js';
 import { icon } from '../icons.js';
-import { store } from '../state.js';
+import { store, getFolderChildren, getFolderDescendantIds, getFolderPath, getIndentedFolders } from '../state.js';
 import {
   listFolders,
   listNotes,
@@ -27,7 +27,10 @@ import {
   closePopover,
   openSettingsModal,
   openExportModal,
-  openShortcutsModal
+  openShortcutsModal,
+  openStudyStatusModal,
+  isNoteDueForReview,
+  getStudyStatusMeta
 } from './modals.js';
 import { renderCoverElement, openCoverDesignerModal } from './covers.js';
 import { syncManager, openSyncAndAppsModal } from '../sync/syncManager.js';
@@ -36,6 +39,8 @@ export class LibraryView {
   constructor(mountEl, { onOpenNote }) {
     this.mountEl = mountEl;
     this.onOpenNote = onOpenNote;
+    this.bulkMode = false;
+    this.selectedNoteIds = new Set();
     this.renderShell();
   }
 
@@ -299,10 +304,12 @@ export class LibraryView {
   }
 
   renderSidebar() {
+    const prevScroll = this.sidebarEl.querySelector('.lib-sidebar-scroll')?.scrollTop || 0;
     this.sidebarEl.innerHTML = '';
     const activeNotes = store.notes.filter((n) => !n.trashed);
     const trashCount = store.notes.filter((n) => n.trashed).length;
     const pinnedCount = activeNotes.filter((n) => n.pinned).length;
+    const dueCount = activeNotes.filter((n) => isNoteDueForReview(n)).length;
     const pdfCount = activeNotes.filter((n) => n.hasPdf).length;
     const audioCount = activeNotes.filter((n) => (n.audioCount || 0) > 0).length;
 
@@ -340,57 +347,121 @@ export class LibraryView {
     };
 
     const viewsSection = el('div', { class: 'nav-section' }, [
+      navItem('dashboard', null, 'Dashboard', 'grid', null),
       navItem('all', null, 'All Notes', 'notes', activeNotes.length),
       navItem('pinned', null, 'Pinned', 'pin', pinnedCount),
+      (() => {
+        const row = navItem('review', null, 'Due for Review', 'history', dueCount);
+        const cntEl = row.querySelector('.nav-item-count');
+        if (cntEl && dueCount > 0) cntEl.classList.add('due');
+        return row;
+      })(),
       navItem('pdf', null, 'PDF Notes', 'pdf', pdfCount),
       navItem('audio', null, 'Voice Notes', 'mic', audioCount),
       navItem('trash', null, 'Trash', 'trash', trashCount)
     ]);
 
-    const folderItems = store.folders.map((f) => {
-      const cnt = activeNotes.filter((n) => n.folderId === f.id).length;
-      const dot = el('span', { class: 'folder-dot', style: { background: f.color || '#3B6EF5' } });
-      const acts = el('div', { class: 'nav-folder-actions' }, [
-        el('span', {
-          class: 'icon-btn sm',
-          style: { width: '24px', height: '24px' },
-          title: 'Edit folder',
-          onclick: (e) => {
-            e.stopPropagation();
-            openFolderModal({
-              existing: f,
-              onSave: async ({ name, color }) => {
-                f.name = name;
-                f.color = color;
-                await putFolder(f);
-                await this.refresh();
-              }
-            });
-          }
-        }, icon('edit', 13)),
-        el('span', {
-          class: 'icon-btn sm danger',
-          style: { width: '24px', height: '24px' },
-          title: 'Delete folder',
-          onclick: async (e) => {
-            e.stopPropagation();
-            const ok = await confirmDialog({
-              title: 'Delete Folder?',
-              message: `Notes inside "${f.name}" will remain safe in All Notes.`,
-              confirmLabel: 'Delete',
-              danger: true
-            });
-            if (!ok) return;
-            await deleteFolder(f.id);
-            if (store.activeFilter.type === 'folder' && store.activeFilter.id === f.id) {
-              store.activeFilter = { type: 'all', id: null };
+    // Recursive nested folder tree with expand/collapse + quick "+ sub-folder"
+    const folderNodes = [];
+    const countSubtreeNotes = (folderId) => {
+      const ids = getFolderDescendantIds(store.folders, folderId);
+      return activeNotes.filter((n) => ids.has(n.folderId)).length;
+    };
+    const appendFolderTree = (parentId, depth = 0) => {
+      const kids = getFolderChildren(store.folders, parentId);
+      for (const f of kids) {
+        const subKids = getFolderChildren(store.folders, f.id);
+        const hasKids = subKids.length > 0;
+        const isCollapsed = store.collapsedFolders.has(f.id);
+        const cnt = countSubtreeNotes(f.id);
+        const dot = el('span', { class: 'folder-dot', style: { background: f.color || '#3B6EF5' } });
+        const leadIcon = hasKids
+          ? el('span', { class: 'nav-folder-lead' }, [
+              el('span', {
+                class: `nav-folder-toggle ${isCollapsed ? 'collapsed' : ''}`,
+                title: isCollapsed ? 'Expand sub-folders' : 'Collapse sub-folders',
+                onclick: (e) => {
+                  e.stopPropagation();
+                  if (store.collapsedFolders.has(f.id)) store.collapsedFolders.delete(f.id);
+                  else store.collapsedFolders.add(f.id);
+                  this.renderSidebar();
+                }
+              }, icon('chevronDown', 13)),
+              dot
+            ])
+          : el('span', { class: 'nav-folder-lead' }, [
+              el('span', { class: 'nav-folder-toggle-spacer' }),
+              dot
+            ]);
+
+        const acts = el('div', { class: 'nav-folder-actions' }, [
+          el('span', {
+            class: 'icon-btn sm',
+            style: { width: '22px', height: '22px' },
+            title: `Add sub-folder inside "${f.name}"`,
+            onclick: (e) => {
+              e.stopPropagation();
+              openFolderModal({
+                defaultParentId: f.id,
+                onSave: async ({ name, color, parentId: pid, isSubject }) => {
+                  store.collapsedFolders.delete(f.id);
+                  await putFolder({ id: uid('fld'), name, color, parentId: pid || null, isSubject: !!isSubject, order: store.folders.length, createdAt: Date.now() });
+                  syncManager.schedulePush();
+                  await this.refresh();
+                  showToast(`Sub-folder "${name}" created`, 'success');
+                }
+              });
             }
-            await this.refresh();
-          }
-        }, icon('trash', 13))
-      ]);
-      return navItem('folder', f.id, f.name, dot, cnt, acts);
-    });
+          }, icon('plus', 12)),
+          el('span', {
+            class: 'icon-btn sm',
+            style: { width: '22px', height: '22px' },
+            title: 'Edit folder',
+            onclick: (e) => {
+              e.stopPropagation();
+              openFolderModal({
+                existing: f,
+                onSave: async ({ name, color, parentId: pid, isSubject }) => {
+                  f.name = name;
+                  f.color = color;
+                  f.parentId = pid || null;
+                  f.isSubject = !!isSubject;
+                  await putFolder(f);
+                  syncManager.schedulePush();
+                  await this.refresh();
+                }
+              });
+            }
+          }, icon('edit', 12)),
+          el('span', {
+            class: 'icon-btn sm danger',
+            style: { width: '22px', height: '22px' },
+            title: 'Delete folder',
+            onclick: async (e) => {
+              e.stopPropagation();
+              const ok = await confirmDialog({
+                title: 'Delete Folder?',
+                message: `Notes and sub-folders inside "${f.name}" will move safely up one level.`,
+                confirmLabel: 'Delete',
+                danger: true
+              });
+              if (!ok) return;
+              await deleteFolder(f.id);
+              if (store.activeFilter.type === 'folder' && store.activeFilter.id === f.id) {
+                store.activeFilter = { type: 'all', id: null };
+              }
+              syncManager.schedulePush();
+              await this.refresh();
+            }
+          }, icon('trash', 12))
+        ]);
+        const row = navItem('folder', f.id, f.name, leadIcon, cnt, acts);
+        if (depth > 0) row.style.paddingLeft = `${10 + depth * 14}px`;
+        folderNodes.push(row);
+        if (hasKids && !isCollapsed) appendFolderTree(f.id, depth + 1);
+      }
+    };
+    appendFolderTree(null, 0);
 
     const foldersSection = el('div', { class: 'nav-section' }, [
       el('div', { class: 'nav-section-header' }, [
@@ -400,15 +471,16 @@ export class LibraryView {
           style: { width: '24px', height: '24px' },
           title: 'New folder',
           onclick: () => openFolderModal({
-            onSave: async ({ name, color }) => {
-              await putFolder({ id: uid('fld'), name, color, order: store.folders.length, createdAt: Date.now() });
+            onSave: async ({ name, color, parentId, isSubject }) => {
+              await putFolder({ id: uid('fld'), name, color, parentId: parentId || null, isSubject: !!isSubject, order: store.folders.length, createdAt: Date.now() });
+              syncManager.schedulePush();
               await this.refresh();
             }
           })
         }, icon('folderPlus', 15))
       ]),
-      ...folderItems,
-      !folderItems.length ? el('div', { style: { padding: '6px 10px', fontSize: '12px', color: 'var(--text-3)' }, text: 'No folders yet' }) : null
+      ...folderNodes,
+      !folderNodes.length ? el('div', { style: { padding: '6px 10px', fontSize: '12px', color: 'var(--text-3)' }, text: 'No folders yet' }) : null
     ]);
 
     const tagsSection = tags.length ? el('div', { class: 'nav-section' }, [
@@ -435,6 +507,10 @@ export class LibraryView {
     ]);
 
     this.sidebarEl.append(brand, scroll, footer);
+    if (prevScroll > 0) {
+      scroll.scrollTop = prevScroll;
+      requestAnimationFrame(() => { scroll.scrollTop = prevScroll; });
+    }
   }
 
   getFilteredNotes() {
@@ -442,9 +518,13 @@ export class LibraryView {
     let list = store.notes.filter((n) => (type === 'trash' ? !!n.trashed : !n.trashed));
 
     if (type === 'pinned') list = list.filter((n) => n.pinned);
+    else if (type === 'review') list = list.filter((n) => isNoteDueForReview(n));
     else if (type === 'pdf') list = list.filter((n) => n.hasPdf);
     else if (type === 'audio') list = list.filter((n) => (n.audioCount || 0) > 0);
-    else if (type === 'folder') list = list.filter((n) => n.folderId === id);
+    else if (type === 'folder') {
+      const ids = getFolderDescendantIds(store.folders, id);
+      list = list.filter((n) => ids.has(n.folderId));
+    }
     else if (type === 'tag') list = list.filter((n) => (n.tags || []).includes(id));
 
     const q = store.searchQuery.trim().toLowerCase();
@@ -467,7 +547,9 @@ export class LibraryView {
 
   getHeading() {
     const { type, id } = store.activeFilter;
+    if (type === 'dashboard') return 'Study Dashboard';
     if (type === 'pinned') return 'Pinned Notes';
+    if (type === 'review') return 'Due for Review';
     if (type === 'pdf') return 'PDF Notes';
     if (type === 'audio') return 'Voice Notes';
     if (type === 'trash') return 'Trash';
@@ -476,8 +558,327 @@ export class LibraryView {
     return 'All Notes';
   }
 
+  renderDashboard() {
+    const activeNotes = store.notes.filter((n) => !n.trashed);
+    const dueNotes = activeNotes.filter((n) => isNoteDueForReview(n)).sort((a, b) => (a.reviewDate || '').localeCompare(b.reviewDate || ''));
+    const masteredCount = activeNotes.filter((n) => n.studyStatus === 'mastered').length;
+    const recentNotes = [...activeNotes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 4);
+    const topFolders = getFolderChildren(store.folders, null);
+    const masteryPct = activeNotes.length ? Math.round((masteredCount / activeNotes.length) * 100) : 0;
+
+    const header = el('div', { class: 'lib-header-row' }, [
+      el('div', { class: 'lib-title-group' }, [
+        el('h1', { class: 'lib-title', text: 'Study Dashboard' }),
+        el('span', { class: 'lib-subtitle', text: 'Your subjects, revisions, bookmarks & recent work at a glance' })
+      ]),
+      el('div', { class: 'lib-controls' }, [
+        el('button', { class: 'btn btn-secondary btn-sm', onclick: () => this.quickCaptureNote() }, [icon('bolt', 15), 'Quick Note']),
+        el('button', { class: 'btn btn-primary btn-sm', onclick: () => this.promptNewNote() }, [icon('plus', 15), 'New Notebook'])
+      ])
+    ]);
+
+    const bookmarkKpiVal = el('div', { class: 'dash-kpi-val', text: '…' });
+    const kpiRow = el('div', { class: 'dash-kpi-grid' }, [
+      el('button', { class: 'dash-kpi', onclick: () => this.setFilter('all', null) }, [
+        el('div', { class: 'dash-kpi-label', text: 'Total Notes' }),
+        el('div', { class: 'dash-kpi-val', text: String(activeNotes.length) })
+      ]),
+      el('button', { class: `dash-kpi ${dueNotes.length ? 'warn' : ''}`, onclick: () => this.setFilter('review', null) }, [
+        el('div', { class: 'dash-kpi-label', text: 'Due for Review' }),
+        el('div', { class: 'dash-kpi-val', text: String(dueNotes.length) })
+      ]),
+      el('div', { class: 'dash-kpi ok' }, [
+        el('div', { class: 'dash-kpi-label', text: 'Mastered' }),
+        el('div', { class: 'dash-kpi-val', text: `${masteredCount} (${masteryPct}%)` })
+      ]),
+      el('div', { class: 'dash-kpi' }, [
+        el('div', { class: 'dash-kpi-label', text: 'Bookmarked Pages' }),
+        bookmarkKpiVal
+      ])
+    ]);
+
+    // Continue Studying
+    const recentSection = el('section', { class: 'dash-section' }, [
+      el('div', { class: 'dash-section-head' }, [
+        el('h2', { text: 'Continue Studying' }),
+        el('button', { class: 'btn btn-ghost btn-sm', text: 'View All', onclick: () => this.setFilter('all', null) })
+      ]),
+      recentNotes.length
+        ? el('div', { class: 'dash-recent-grid' }, recentNotes.map((n) => this.buildNoteCard(n)))
+        : el('div', { class: 'dash-empty', text: 'No notebooks yet — click New Notebook to start!' })
+    ]);
+
+    // Due for Revision + Subjects 2-col row
+    const dueList = el('div', { class: 'dash-list' });
+    if (!dueNotes.length) {
+      dueList.appendChild(el('div', { class: 'dash-empty', text: 'All caught up! No reviews due today.' }));
+    } else {
+      for (const n of dueNotes.slice(0, 6)) {
+        const st = getStudyStatusMeta(n.studyStatus);
+        dueList.appendChild(el('button', {
+          class: 'dash-list-row',
+          onclick: () => this.onOpenNote(n.id)
+        }, [
+          el('div', { class: 'dash-list-main' }, [
+            el('strong', { text: n.title || 'Untitled Note' }),
+            el('span', { text: `Due ${n.reviewDate}${st ? ` · ${st.label}` : ''}` })
+          ]),
+          el('span', { class: 'study-pill due', text: 'Review' })
+        ]));
+      }
+    }
+
+    const subjectFolders = store.folders.filter((f) => !!f.isSubject);
+    const subjGrid = el('div', { class: 'dash-subjects-grid' });
+    if (!subjectFolders.length) {
+      subjGrid.appendChild(el('div', { class: 'dash-empty' }, [
+        el('div', { style: { marginBottom: '8px' }, text: 'No folders are marked as subjects yet.' }),
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          text: 'Choose Subject Folders',
+          onclick: () => this.openManageSubjectsModal()
+        })
+      ]));
+    } else {
+      for (const f of subjectFolders) {
+        const ids = getFolderDescendantIds(store.folders, f.id);
+        const fn = activeNotes.filter((n) => ids.has(n.folderId));
+        const fm = fn.filter((n) => n.studyStatus === 'mastered').length;
+        const pct = fn.length ? Math.round((fm / fn.length) * 100) : 0;
+        const pathNames = getFolderPath(store.folders, f.id).slice(0, -1).map((p) => p.name).join(' › ');
+        subjGrid.appendChild(el('button', {
+          class: 'dash-subject-card',
+          onclick: () => this.setFilter('folder', f.id)
+        }, [
+          el('div', { class: 'dash-subject-top' }, [
+            el('span', { class: 'folder-dot', style: { background: f.color || '#3B6EF5', width: '10px', height: '10px' } }),
+            el('strong', { text: f.name }),
+            el('span', { class: 'dash-subject-cnt', text: `${fn.length} note${fn.length === 1 ? '' : 's'}` })
+          ]),
+          pathNames ? el('div', { class: 'dash-subject-sub', style: { marginTop: '-3px' }, text: pathNames }) : null,
+          el('div', { class: 'dash-progress-track' }, [
+            el('div', { class: 'dash-progress-fill', style: { width: `${pct}%`, background: f.color || 'var(--accent)' } })
+          ]),
+          el('div', { class: 'dash-subject-sub', text: `${fm} mastered · ${pct}%` })
+        ]));
+      }
+    }
+
+    const midRow = el('div', { class: 'dash-two-col' }, [
+      el('section', { class: 'dash-section' }, [
+        el('div', { class: 'dash-section-head' }, [
+          el('h2', { text: 'Due for Revision' }),
+          dueNotes.length ? el('button', { class: 'btn btn-ghost btn-sm', text: 'See All', onclick: () => this.setFilter('review', null) }) : null
+        ]),
+        dueList
+      ]),
+      el('section', { class: 'dash-section' }, [
+        el('div', { class: 'dash-section-head' }, [
+          el('h2', { text: 'Subjects Progress' }),
+          el('div', { style: { display: 'flex', gap: '4px' } }, [
+            el('button', {
+              class: 'btn btn-ghost btn-sm',
+              text: 'Manage',
+              onclick: () => this.openManageSubjectsModal()
+            }),
+            el('button', {
+              class: 'btn btn-ghost btn-sm',
+              text: '+ Subject',
+              onclick: () => openFolderModal({
+                defaultIsSubject: true,
+                onSave: async ({ name, color, parentId, isSubject }) => {
+                  await putFolder({ id: uid('fld'), name, color, parentId: parentId || null, isSubject: !!isSubject, order: store.folders.length, createdAt: Date.now() });
+                  syncManager.schedulePush();
+                  await this.refresh();
+                }
+              })
+            })
+          ])
+        ]),
+        subjGrid
+      ])
+    ]);
+
+    // Bookmarked Pages across ALL notebooks (lazy scan)
+    const bmList = el('div', { class: 'dash-list' }, [
+      el('div', { class: 'dash-empty', text: 'Scanning bookmarked pages...' })
+    ]);
+    const bmSection = el('section', { class: 'dash-section' }, [
+      el('div', { class: 'dash-section-head' }, [el('h2', { text: 'Bookmarked Pages Across Notebooks' })]),
+      bmList
+    ]);
+
+    // Exam Countdowns Strip
+    const examList = [...(store.exams || [])].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    const daysUntil = (iso) => {
+      if (!iso) return null;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const target = new Date(`${iso}T00:00:00`);
+      return Math.round((target - today) / 86400000);
+    };
+    const examStrip = el('section', { class: 'dash-section' }, [
+      el('div', { class: 'dash-section-head' }, [
+        el('h2', { text: 'Exam Countdowns' }),
+        el('button', {
+          class: 'btn btn-ghost btn-sm',
+          text: '+ Add Exam',
+          onclick: () => this.openAddExamModal()
+        })
+      ]),
+      examList.length
+        ? el('div', { class: 'dash-exams-row' }, examList.map((ex) => {
+            const diff = daysUntil(ex.date);
+            const badge = diff === null ? '' : diff < 0 ? 'Passed' : diff === 0 ? 'Today!' : diff === 1 ? '1 day left' : `${diff} days left`;
+            return el('div', { class: `exam-chip ${diff !== null && diff <= 3 && diff >= 0 ? 'urgent' : ''}` }, [
+              el('span', { class: 'folder-dot', style: { background: ex.color || '#3B6EF5' } }),
+              el('div', { class: 'exam-chip-text' }, [
+                el('strong', { text: ex.name }),
+                el('span', { text: `${ex.date} · ${badge}` })
+              ]),
+              el('button', {
+                class: 'icon-btn sm',
+                style: { width: '20px', height: '20px' },
+                title: 'Remove exam',
+                onclick: async () => {
+                  const next = (store.exams || []).filter((x) => x.id !== ex.id);
+                  await store.updatePref('exams', next);
+                  this.renderNotes();
+                }
+              }, icon('x', 12))
+            ]);
+          }))
+        : el('div', { class: 'dash-empty', text: 'No upcoming exams added yet — add one to track your countdown!' })
+    ]);
+
+    this.contentEl.append(header, kpiRow, examStrip, recentSection, midRow, bmSection);
+
+    // Async scan of bookmarked pages (safe if user navigates away mid-scan)
+    (async () => {
+      const found = [];
+      for (const n of activeNotes) {
+        if (!n.pageOrder?.length) continue;
+        const pages = await getPagesForNote(n.id, n.pageOrder);
+        pages.forEach((p, idx) => {
+          if (p.bookmarked) found.push({ note: n, pageNum: idx + 1, label: p.bookmarkLabel || '' });
+        });
+      }
+      if (store.activeFilter.type !== 'dashboard') return;
+      bookmarkKpiVal.textContent = String(found.length);
+      bmList.innerHTML = '';
+      if (!found.length) {
+        bmList.appendChild(el('div', { class: 'dash-empty', text: 'No bookmarked pages yet — star key formula pages inside any notebook!' }));
+      } else {
+        for (const item of found.slice(0, 10)) {
+          bmList.appendChild(el('button', {
+            class: 'dash-list-row',
+            onclick: () => this.onOpenNote(item.note.id)
+          }, [
+            el('div', { class: 'dash-list-main' }, [
+              el('strong', { text: `${item.note.title || 'Untitled Note'} — Page ${item.pageNum}` }),
+              el('span', { text: item.label || 'Bookmarked page' })
+            ]),
+            el('span', { style: { color: '#F59E0B', display: 'inline-flex' } }, icon('starFill', 14))
+          ]));
+        }
+      }
+    })();
+  }
+
+  openManageSubjectsModal() {
+    const items = getIndentedFolders(store.folders);
+    const listEl = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } });
+    if (!items.length) {
+      listEl.appendChild(el('div', { class: 'dash-empty', text: 'Create a folder first, then mark your subjects here.' }));
+    } else {
+      for (const { folder: f, depth } of items) {
+        const cb = el('input', {
+          type: 'checkbox',
+          checked: !!f.isSubject,
+          onchange: async (e) => {
+            f.isSubject = e.target.checked;
+            await putFolder(f);
+            syncManager.schedulePush();
+            this.renderNotes();
+          }
+        });
+        listEl.appendChild(el('label', {
+          class: 'menu-item',
+          style: { paddingLeft: `${10 + depth * 18}px`, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }
+        }, [
+          cb,
+          el('span', { class: 'folder-dot', style: { background: f.color || '#3B6EF5' } }),
+          el('span', { text: f.name })
+        ]));
+      }
+    }
+    const modal = openModal({
+      title: 'Choose Subject Folders',
+      size: 'narrow',
+      body: [
+        el('p', { style: { margin: '0', fontSize: '12.5px', color: 'var(--text-3)' }, text: 'Select only the folders (or sub-folders) you want tracked in Dashboard Subject Progress. Utility folders like Inbox or Journal stay hidden.' }),
+        listEl
+      ],
+      footer: [el('button', { class: 'btn btn-primary', text: 'Done', onclick: () => modal.close() })]
+    });
+  }
+
+  openAddExamModal() {
+    const nameInp = el('input', { class: 'input', type: 'text', placeholder: 'e.g., Physics Midterm' });
+    const dateInp = el('input', { class: 'input', type: 'date' });
+    const colors = ['#3B6EF5', '#E11D48', '#10B981', '#D97706', '#7C3AED', '#0D9488'];
+    let color = colors[0];
+    const swatchRow = el('div', { class: 'swatch-grid' });
+    const renderSw = () => {
+      swatchRow.innerHTML = '';
+      for (const c of colors) {
+        swatchRow.appendChild(el('button', {
+          class: `swatch ${color === c ? 'active' : ''}`,
+          style: { background: c, borderColor: 'transparent' },
+          onclick: () => { color = c; renderSw(); }
+        }));
+      }
+    };
+    renderSw();
+    const modal = openModal({
+      title: 'Add Exam Countdown',
+      size: 'narrow',
+      body: [
+        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: 'Exam Name' }), nameInp]),
+        el('label', { class: 'field' }, [el('span', { class: 'field-label', text: 'Exam Date' }), dateInp]),
+        el('div', { class: 'field' }, [el('span', { class: 'field-label', text: 'Color' }), swatchRow])
+      ],
+      footer: [
+        el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
+        el('button', {
+          class: 'btn btn-primary',
+          text: 'Add Exam',
+          onclick: async () => {
+            const name = nameInp.value.trim();
+            const date = dateInp.value;
+            if (!name || !date) { showToast('Enter exam name and date', 'error'); return; }
+            const next = [...(store.exams || []), { id: uid('ex'), name, date, color }];
+            await store.updatePref('exams', next);
+            modal.close();
+            this.renderNotes();
+          }
+        })
+      ]
+    });
+    setTimeout(() => nameInp.focus(), 50);
+  }
+
   renderNotes() {
+    const filterKey = `${store.activeFilter.type}:${store.activeFilter.id || ''}:${store.searchQuery}`;
+    const keepScroll = this._lastFilterKey === filterKey;
+    const prevContentScroll = keepScroll ? (this.contentEl.scrollTop || 0) : 0;
+    this._lastFilterKey = filterKey;
     this.contentEl.innerHTML = '';
+
+    if (store.activeFilter.type === 'dashboard' && !store.searchQuery.trim()) {
+      this.renderDashboard();
+      return;
+    }
     const notes = this.getFilteredNotes();
 
     const sortSel = el('select', {
@@ -512,11 +913,21 @@ export class LibraryView {
       ]),
       el('div', { class: 'lib-controls' }, [
         el('button', {
+          class: `btn btn-sm ${this.bulkMode ? 'btn-primary' : 'btn-secondary'}`,
+          title: 'Select multiple notes to move, tag, update status, or delete',
+          onclick: () => {
+            this.bulkMode = !this.bulkMode;
+            if (!this.bulkMode) this.selectedNoteIds.clear();
+            this.renderNotes();
+          }
+        }, [icon('check', 15), this.bulkMode ? 'Done' : 'Select']),
+        el('button', {
           class: 'btn btn-secondary btn-sm',
           title: 'Create a new folder to organize notes',
           onclick: () => openFolderModal({
-            onSave: async ({ name, color }) => {
-              await putFolder({ id: uid('fld'), name, color, order: store.folders.length, createdAt: Date.now() });
+            defaultParentId: store.activeFilter.type === 'folder' ? store.activeFilter.id : null,
+            onSave: async ({ name, color, parentId, isSubject }) => {
+              await putFolder({ id: uid('fld'), name, color, parentId: parentId || null, isSubject: !!isSubject, order: store.folders.length, createdAt: Date.now() });
               syncManager.schedulePush();
               await this.refresh();
               showToast(`Folder "${name}" created`, 'success');
@@ -528,6 +939,10 @@ export class LibraryView {
       ])
     ]);
     this.contentEl.appendChild(headerRow);
+
+    if (this.bulkMode) {
+      this.contentEl.appendChild(this.buildBulkBar(notes));
+    }
 
     // Subtle non-intrusive backup reminder when user has 3+ notes and no backup in 14+ days
     const backupOverdue = store.notes.filter((n) => !n.trashed).length >= 3 && (!store.lastBackupAt || Date.now() - store.lastBackupAt > 14 * 86400000);
@@ -547,16 +962,37 @@ export class LibraryView {
       ]));
     }
 
-    // Always-visible Folder Strip for effortless note organization on tablet & PC
+    // Always-visible contextual Folder Strip (with breadcrumb trail for nested folders!)
     if (store.activeFilter.type !== 'trash') {
       const activeNotes = store.notes.filter((n) => !n.trashed);
+      const inFolder = store.activeFilter.type === 'folder' ? store.activeFilter.id : null;
+      if (inFolder) {
+        const path = getFolderPath(store.folders, inFolder);
+        if (path.length) {
+          const crumbs = el('nav', { class: 'folder-breadcrumbs', 'aria-label': 'Folder path' }, [
+            el('button', { class: 'folder-crumb', text: 'All Notes', onclick: () => this.setFilter('all', null) }),
+            ...path.flatMap((pf, i) => [
+              el('span', { class: 'folder-crumb-sep', text: '›' }),
+              el('button', {
+                class: `folder-crumb ${i === path.length - 1 ? 'current' : ''}`,
+                text: pf.name,
+                onclick: () => this.setFilter('folder', pf.id)
+              })
+            ])
+          ]);
+          this.contentEl.appendChild(crumbs);
+        }
+      }
+
+      const displayFolders = inFolder ? getFolderChildren(store.folders, inFolder) : getFolderChildren(store.folders, null);
       const strip = el('div', { class: 'lib-folder-strip' }, [
-        el('button', {
+        !inFolder ? el('button', {
           class: `folder-pill ${store.activeFilter.type === 'all' ? 'active' : ''}`,
           onclick: () => this.setFilter('all', null)
-        }, [icon('notes', 14), 'All', el('span', { class: 'folder-pill-cnt', text: String(activeNotes.length) })]),
-        ...store.folders.map((f) => {
-          const cnt = activeNotes.filter((n) => n.folderId === f.id).length;
+        }, [icon('notes', 14), 'All', el('span', { class: 'folder-pill-cnt', text: String(activeNotes.length) })]) : null,
+        ...displayFolders.map((f) => {
+          const ids = getFolderDescendantIds(store.folders, f.id);
+          const cnt = activeNotes.filter((n) => ids.has(n.folderId)).length;
           const isAct = store.activeFilter.type === 'folder' && store.activeFilter.id === f.id;
           return el('button', {
             class: `folder-pill ${isAct ? 'active' : ''}`,
@@ -570,14 +1006,15 @@ export class LibraryView {
         el('button', {
           class: 'folder-pill add-btn',
           onclick: () => openFolderModal({
-            onSave: async ({ name, color }) => {
-              await putFolder({ id: uid('fld'), name, color, order: store.folders.length, createdAt: Date.now() });
+            defaultParentId: inFolder,
+            onSave: async ({ name, color, parentId, isSubject }) => {
+              await putFolder({ id: uid('fld'), name, color, parentId: parentId || null, isSubject: !!isSubject, order: store.folders.length, createdAt: Date.now() });
               syncManager.schedulePush();
               await this.refresh();
               showToast(`Folder "${name}" created`, 'success');
             }
           })
-        }, [icon('folderPlus', 14), 'Add Folder'])
+        }, [icon('folderPlus', 14), inFolder ? 'Add Sub-folder' : 'Add Folder'])
       ]);
       this.contentEl.appendChild(strip);
     }
@@ -628,18 +1065,181 @@ export class LibraryView {
       for (const n of notes) gridEl.appendChild(this.buildNoteCard(n));
       this.contentEl.appendChild(gridEl);
     }
+    if (prevContentScroll > 0) {
+      this.contentEl.scrollTop = prevContentScroll;
+      requestAnimationFrame(() => { this.contentEl.scrollTop = prevContentScroll; });
+    }
+  }
+
+  buildBulkBar(visibleNotes) {
+    const selNotes = store.notes.filter((n) => this.selectedNoteIds.has(n.id));
+    const count = selNotes.length;
+    const allSelected = visibleNotes.length > 0 && visibleNotes.every((n) => this.selectedNoteIds.has(n.id));
+    const inTrash = store.activeFilter.type === 'trash';
+
+    const finishBulk = async (msg) => {
+      syncManager.schedulePush();
+      this.selectedNoteIds.clear();
+      this.bulkMode = false;
+      await this.refresh();
+      if (msg) showToast(msg, 'success', 1600);
+    };
+
+    const actions = inTrash ? [
+      el('button', {
+        class: 'btn btn-secondary btn-sm',
+        disabled: !count,
+        onclick: async () => {
+          for (const n of selNotes) { n.trashed = false; n.trashedAt = null; await putNote(n); }
+          await finishBulk(`Restored ${count} note${count === 1 ? '' : 's'}`);
+        }
+      }, [icon('restore', 14), 'Restore']),
+      el('button', {
+        class: 'btn btn-danger btn-sm',
+        disabled: !count,
+        onclick: async () => {
+          const ok = await confirmDialog({
+            title: `Delete ${count} Note${count === 1 ? '' : 's'} Forever?`,
+            message: 'This cannot be undone.',
+            confirmLabel: 'Delete Forever',
+            danger: true
+          });
+          if (!ok) return;
+          for (const n of selNotes) await deleteNotePermanent(n.id);
+          await finishBulk(`Deleted ${count} note${count === 1 ? '' : 's'}`);
+        }
+      }, [icon('trash', 14), 'Delete Forever'])
+    ] : [
+      el('button', {
+        class: 'btn btn-secondary btn-sm',
+        disabled: !count,
+        onclick: () => {
+          let m;
+          const list = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } }, [
+            el('button', {
+              class: 'menu-item',
+              onclick: async () => {
+                m?.close();
+                for (const n of selNotes) { n.folderId = null; n.updatedAt = Date.now(); await putNote(n); }
+                await finishBulk(`Moved ${count} note${count === 1 ? '' : 's'} to All Notes`);
+              }
+            }, [icon('notes', 16), 'No Folder (All Notes)']),
+            ...getIndentedFolders(store.folders).map(({ folder: f, depth }) => el('button', {
+              class: 'menu-item',
+              style: { paddingLeft: `${12 + depth * 16}px` },
+              onclick: async () => {
+                m?.close();
+                for (const n of selNotes) { n.folderId = f.id; n.updatedAt = Date.now(); await putNote(n); }
+                await finishBulk(`Moved ${count} note${count === 1 ? '' : 's'} to ${f.name}`);
+              }
+            }, [el('span', { class: 'folder-dot', style: { background: f.color } }), f.name]))
+          ]);
+          m = openModal({ title: `Move ${count} Note${count === 1 ? '' : 's'}`, size: 'narrow', body: list });
+        }
+      }, [icon('folder', 14), 'Move']),
+      el('button', {
+        class: 'btn btn-secondary btn-sm',
+        disabled: !count,
+        onclick: () => {
+          const inp = el('input', { class: 'input', type: 'text', placeholder: 'e.g. midsem, imp' });
+          const m = openModal({
+            title: `Add Tag to ${count} Note${count === 1 ? '' : 's'}`,
+            size: 'narrow',
+            body: el('label', { class: 'field' }, [el('span', { class: 'field-label', text: 'Tag Name' }), inp]),
+            footer: [
+              el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => m.close() }),
+              el('button', {
+                class: 'btn btn-primary',
+                text: 'Add Tag',
+                onclick: async () => {
+                  const tag = inp.value.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
+                  if (!tag) return;
+                  m.close();
+                  for (const n of selNotes) {
+                    n.tags = n.tags || [];
+                    if (!n.tags.includes(tag)) n.tags.push(tag);
+                    n.updatedAt = Date.now();
+                    await putNote(n);
+                  }
+                  await finishBulk(`Added #${tag} to ${count} note${count === 1 ? '' : 's'}`);
+                }
+              })
+            ]
+          });
+          setTimeout(() => inp.focus(), 50);
+        }
+      }, [icon('tag', 14), 'Tag']),
+      el('button', {
+        class: 'btn btn-secondary btn-sm',
+        disabled: !count,
+        onclick: () => openStudyStatusModal({
+          note: selNotes[0],
+          onSave: async ({ studyStatus, reviewDate }) => {
+            for (const n of selNotes) {
+              n.studyStatus = studyStatus;
+              n.reviewDate = reviewDate;
+              n.updatedAt = Date.now();
+              await putNote(n);
+            }
+            await finishBulk(`Updated status for ${count} note${count === 1 ? '' : 's'}`);
+          }
+        })
+      }, [icon('history', 14), 'Status']),
+      el('button', {
+        class: 'btn btn-secondary btn-sm',
+        disabled: !count,
+        onclick: async () => {
+          const pinTarget = selNotes.some((n) => !n.pinned);
+          for (const n of selNotes) { n.pinned = pinTarget; n.updatedAt = Date.now(); await putNote(n); }
+          await finishBulk(`${pinTarget ? 'Pinned' : 'Unpinned'} ${count} note${count === 1 ? '' : 's'}`);
+        }
+      }, [icon('pin', 14), selNotes.some((n) => !n.pinned) ? 'Pin' : 'Unpin']),
+      el('button', {
+        class: 'btn btn-danger btn-sm',
+        disabled: !count,
+        onclick: async () => {
+          for (const n of selNotes) { n.trashed = true; n.trashedAt = Date.now(); await putNote(n); }
+          await finishBulk(`Moved ${count} note${count === 1 ? '' : 's'} to Trash`);
+        }
+      }, [icon('trash', 14), 'Trash'])
+    ];
+
+    return el('div', { class: 'bulk-bar' }, [
+      el('div', { class: 'bulk-bar-left' }, [
+        el('strong', { text: `${count} selected` }),
+        el('button', {
+          class: 'btn btn-ghost btn-sm',
+          text: allSelected ? 'Clear' : 'Select All',
+          onclick: () => {
+            if (allSelected) visibleNotes.forEach((n) => this.selectedNoteIds.delete(n.id));
+            else visibleNotes.forEach((n) => this.selectedNoteIds.add(n.id));
+            this.renderNotes();
+          }
+        })
+      ]),
+      el('div', { class: 'bulk-bar-actions' }, actions)
+    ]);
+  }
+
+  toggleBulkNote(id) {
+    if (this.selectedNoteIds.has(id)) this.selectedNoteIds.delete(id);
+    else this.selectedNoteIds.add(id);
+    this.renderNotes();
   }
 
   buildNoteCard(n) {
+    const isSel = this.bulkMode && this.selectedNoteIds.has(n.id);
     const folder = store.folders.find((f) => f.id === n.folderId);
-    const menuBtn = el('button', {
+    const menuBtn = !this.bulkMode ? el('button', {
       class: 'note-card-menu-btn',
       title: 'Note actions',
       onclick: (e) => {
         e.stopPropagation();
         this.openNoteMenu(menuBtn, n);
       }
-    }, icon('more', 16));
+    }, icon('more', 16)) : null;
+
+    const checkEl = this.bulkMode ? el('div', { class: `note-select-check ${isSel ? 'checked' : ''}` }, isSel ? icon('check', 13, 3) : null) : null;
 
     const badges = el('div', { class: 'note-badges' }, [
       n.pinned ? el('span', { class: 'note-badge pin' }, icon('pin', 11)) : null,
@@ -655,14 +1255,16 @@ export class LibraryView {
         : el('div', { class: 'note-thumb-placeholder' }, icon('notes', 34));
 
     return el('div', {
-      class: 'note-card',
+      class: `note-card ${isSel ? 'bulk-selected' : ''}`,
       onclick: () => {
-        if (n.trashed) this.openNoteMenu(menuBtn, n);
+        if (this.bulkMode) this.toggleBulkNote(n.id);
+        else if (n.trashed) this.openNoteMenu(menuBtn, n);
         else this.onOpenNote(n.id);
       }
     }, [
       el('div', { class: 'note-thumb' }, [
         thumbContent,
+        checkEl,
         badges,
         menuBtn
       ]),
@@ -672,29 +1274,44 @@ export class LibraryView {
           el('span', { text: `${n.mode === 'infinite' ? 'Infinite' : `${n.pageOrder?.length || 1} pg`} · ${formatRelativeDate(n.updatedAt)}` }),
           folder ? el('span', { class: 'folder-dot', style: { background: folder.color }, title: folder.name }) : null
         ]),
-        n.tags?.length ? el('div', { class: 'note-card-tags' }, n.tags.slice(0, 3).map((t) => el('span', { class: 'mini-tag', text: `#${t}` }))) : null
+        (() => {
+          const st = getStudyStatusMeta(n.studyStatus);
+          const due = isNoteDueForReview(n);
+          const hasTags = n.tags?.length > 0;
+          if (!st && !due && !hasTags) return null;
+          return el('div', { class: 'note-card-tags' }, [
+            due ? el('span', { class: 'study-pill due', text: 'Due!' }) : null,
+            st ? el('span', { class: `study-pill ${st.id}`, text: st.label }) : null,
+            ...(n.tags || []).slice(0, 2).map((t) => el('span', { class: 'mini-tag', text: `#${t}` }))
+          ]);
+        })()
       ])
     ]);
   }
 
   buildNoteRow(n) {
+    const isSel = this.bulkMode && this.selectedNoteIds.has(n.id);
     const folder = store.folders.find((f) => f.id === n.folderId);
-    const menuBtn = el('button', {
+    const menuBtn = !this.bulkMode ? el('button', {
       class: 'icon-btn sm',
       title: 'Note actions',
       onclick: (e) => {
         e.stopPropagation();
         this.openNoteMenu(menuBtn, n);
       }
-    }, icon('more', 17));
+    }, icon('more', 17)) : null;
+
+    const checkEl = this.bulkMode ? el('div', { class: `note-select-check inline ${isSel ? 'checked' : ''}` }, isSel ? icon('check', 13, 3) : null) : null;
 
     return el('div', {
-      class: 'note-row',
+      class: `note-row ${isSel ? 'bulk-selected' : ''}`,
       onclick: () => {
-        if (n.trashed) this.openNoteMenu(menuBtn, n);
+        if (this.bulkMode) this.toggleBulkNote(n.id);
+        else if (n.trashed) this.openNoteMenu(menuBtn, n);
         else this.onOpenNote(n.id);
       }
     }, [
+      checkEl,
       el('div', { class: 'note-row-thumb' }, n.thumbnail ? el('img', { src: n.thumbnail, alt: '' }) : null),
       el('div', { class: 'note-row-info' }, [
         el('div', { class: 'note-row-title' }, [
@@ -709,6 +1326,14 @@ export class LibraryView {
             el('span', { class: 'folder-dot', style: { background: folder.color, width: '8px', height: '8px' } }),
             folder.name
           ]) : null,
+          ...(() => {
+            const st = getStudyStatusMeta(n.studyStatus);
+            const due = isNoteDueForReview(n);
+            return [
+              due ? el('span', { class: 'study-pill due', text: 'Due!' }) : null,
+              st ? el('span', { class: `study-pill ${st.id}`, text: st.label }) : null
+            ].filter(Boolean);
+          })(),
           ...(n.tags || []).slice(0, 3).map((t) => el('span', { class: 'mini-tag', text: `#${t}` }))
         ])
       ]),
@@ -789,6 +1414,24 @@ export class LibraryView {
           class: 'menu-item',
           onclick: () => {
             closePopover();
+            openStudyStatusModal({
+              note: n,
+              onSave: async ({ studyStatus, reviewDate }) => {
+                n.studyStatus = studyStatus;
+                n.reviewDate = reviewDate;
+                n.updatedAt = Date.now();
+                await putNote(n);
+                syncManager.schedulePush();
+                await this.refresh();
+                showToast('Study status updated', 'success', 1300);
+              }
+            });
+          }
+        }, [icon('history', 16), 'Study Status & Review...']),
+        el('button', {
+          class: 'menu-item',
+          onclick: () => {
+            closePopover();
             this.promptMoveFolder(n);
           }
         }, [icon('folder', 16), 'Move to Folder']),
@@ -822,11 +1465,12 @@ export class LibraryView {
     const list = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } }, [
       el('button', {
         class: `menu-item ${!n.folderId ? 'active' : ''}`,
-        onclick: async () => { n.folderId = null; await putNote(n); await this.refresh(); m?.close(); }
+        onclick: async () => { n.folderId = null; await putNote(n); syncManager.schedulePush(); await this.refresh(); m?.close(); }
       }, [icon('notes', 16), 'No Folder (All Notes)']),
-      ...store.folders.map((f) => el('button', {
-        class: 'menu-item',
-        onclick: async () => { n.folderId = f.id; await putNote(n); await this.refresh(); m?.close(); }
+      ...getIndentedFolders(store.folders).map(({ folder: f, depth }) => el('button', {
+        class: `menu-item ${n.folderId === f.id ? 'active' : ''}`,
+        style: { paddingLeft: `${12 + depth * 16}px` },
+        onclick: async () => { n.folderId = f.id; await putNote(n); syncManager.schedulePush(); await this.refresh(); m?.close(); }
       }, [el('span', { class: 'folder-dot', style: { background: f.color } }), f.name]))
     ]);
     m = openModal({ title: 'Move to Folder', size: 'narrow', body: list });

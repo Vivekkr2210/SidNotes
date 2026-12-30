@@ -81,12 +81,14 @@ export const store = {
   rulerEnabled: false,       // on-canvas ruler/protractor overlay
   lastBackupAt: 0,           // timestamp of last exported full/note backup
   defaultNotePreset: { template: 'lined', paperColor: '#FFFFFF', orientation: 'portrait' },
+  exams: [],                 // [{ id, name, date: 'YYYY-MM-DD', color }]
   viewMode: 'grid',          // grid | list
   sortBy: 'updatedAt',       // updatedAt | createdAt | title
   sidebarCollapsed: window.innerWidth <= 820,
   activeFilter: { type: 'all', id: null }, // all | pinned | pdf | audio | trash | folder | tag
   searchQuery: '',
   folders: [],
+  collapsedFolders: new Set(),
   notes: [],
   currentNoteId: null,
   tool: structuredClone(defaultToolState),
@@ -126,6 +128,7 @@ export const store = {
     if (prefs.defaultNotePreset && typeof prefs.defaultNotePreset === 'object') {
       this.defaultNotePreset = { ...this.defaultNotePreset, ...prefs.defaultNotePreset };
     }
+    if (Array.isArray(prefs.exams)) this.exams = prefs.exams;
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
     if (Array.isArray(prefs.colorFavorites) && prefs.colorFavorites.length >= 3) this.colorFavorites = prefs.colorFavorites;
@@ -185,4 +188,59 @@ export const store = {
     ]);
   }
 };
+
+// Cycle-safe nested folder tree helpers (parentId: null = top-level)
+export function getFolderChildren(folders, parentId = null) {
+  const pid = parentId || null;
+  const known = new Set((folders || []).map((f) => f.id));
+  return (folders || []).filter((f) => {
+    const fp = f.parentId && known.has(f.parentId) && f.parentId !== f.id ? f.parentId : null;
+    return fp === pid;
+  });
+}
+
+export function getFolderDescendantIds(folders, folderId) {
+  const out = new Set([folderId]);
+  const queue = [folderId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const child of getFolderChildren(folders, cur)) {
+      if (!out.has(child.id)) {
+        out.add(child.id);
+        queue.push(child.id);
+      }
+    }
+  }
+  return out;
+}
+
+export function getFolderPath(folders, folderId) {
+  if (!folderId) return [];
+  const map = new Map((folders || []).map((f) => [f.id, f]));
+  const chain = [];
+  const seen = new Set();
+  let cur = map.get(folderId);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    chain.unshift(cur);
+    cur = cur.parentId ? map.get(cur.parentId) : null;
+  }
+  return chain;
+}
+
+export function getIndentedFolders(folders, excludeIds = null) {
+  const result = [];
+  const visited = new Set();
+  const walk = (parentId, depth, prefix) => {
+    for (const f of getFolderChildren(folders, parentId)) {
+      if (visited.has(f.id) || (excludeIds && excludeIds.has(f.id))) continue;
+      visited.add(f.id);
+      const pathLabel = prefix ? `${prefix} / ${f.name}` : f.name;
+      result.push({ folder: f, depth, pathLabel });
+      walk(f.id, depth + 1, pathLabel);
+    }
+  };
+  walk(null, 0, '');
+  return result;
+}
 

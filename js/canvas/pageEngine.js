@@ -78,8 +78,9 @@ export class PageCanvasController {
 
   get renderDpr() {
     const maxDim = Math.max(this.page.width, this.page.height);
-    const cap = maxDim > 2200 ? 1.15 : 2.2;
-    return clamp(this.dpr * Math.min(this.zoom, 1.6), 1, cap);
+    const base = Math.max(this.dpr, maxDim > 2200 ? 1 : 1.5);
+    const cap = maxDim > 2200 ? 1.25 : 2.5;
+    return clamp(base * Math.min(this.zoom, 1.8), 1, cap);
   }
 
   buildDom() {
@@ -237,7 +238,17 @@ export class PageCanvasController {
     ctx.clearRect(0, 0, this.page.width, this.page.height);
     if (!this.drawSession) return;
     if (this.drawSession.mode === 'stroke' && this.drawSession.stroke) {
-      drawStroke(ctx, this.drawSession.stroke);
+      // Zero-lag live nib catch-up + hardware predicted nib positions (liveCanvas only, never saved!)
+      const st = this.drawSession.stroke;
+      const raw = this.drawSession.rawLastPt;
+      const pred = this.drawSession.predictedPts;
+      const pts = st.points;
+      const extras = [];
+      if (raw && pts.length > 0 && Math.hypot(raw.x - pts[pts.length - 1].x, raw.y - pts[pts.length - 1].y) > 0.8) {
+        extras.push(raw);
+      }
+      if (pred?.length) extras.push(...pred);
+      drawStroke(ctx, extras.length ? { ...st, points: [...pts, ...extras] } : st);
     } else if (this.drawSession.mode === 'shape' && this.drawSession.shape) {
       drawShape(ctx, this.drawSession.shape);
     } else if (this.drawSession.mode === 'tape' && this.drawSession.tape) {
@@ -1707,6 +1718,9 @@ export class PageCanvasController {
       const stab = this.drawSession.stabilizer;
       const nowBase = Date.now();
       const ruler = this.drawSession.rulerLock ? this.getRuler() : null;
+      const prevTs = pts.length ? (pts[pts.length - 1].t || nowBase) : nowBase;
+      const lastRawTs = e.timeStamp ? Math.round(e.timeStamp) : nowBase;
+      const span = Math.max(coalesced.length * 2, lastRawTs - prevTs);
       for (let idx = 0; idx < coalesced.length; idx++) {
         const ce = coalesced[idx];
         let rawPt;
@@ -1717,15 +1731,31 @@ export class PageCanvasController {
           rawPt = this.clientToPage(ce.clientX, ce.clientY);
         }
         const p = ce.pointerType === 'pen' ? (ce.pressure > 0 ? ce.pressure : 0.45) : 0.52;
-        const ts = ce.timeStamp ? Math.round(ce.timeStamp) : (nowBase + idx);
-        this.drawSession.rawLastPt = { x: rawPt.x, y: rawPt.y, p, t: ts };
+        const tx = (ce.pointerType === 'pen' && ce.tiltX) ? Math.round(ce.tiltX) : 0;
+        const ty = (ce.pointerType === 'pen' && ce.tiltY) ? Math.round(ce.tiltY) : 0;
+        // Spread monotonic timestamps across coalesced bursts so velocity & One-Euro filter stay silky smooth!
+        const ts = coalesced.length > 1
+          ? Math.round(prevTs + (span * (idx + 1)) / coalesced.length)
+          : Math.max(prevTs + 1, lastRawTs);
+        this.drawSession.rawLastPt = { x: rawPt.x, y: rawPt.y, p, t: ts, ...(tx || ty ? { tx, ty } : {}) };
         const sm = stab.filter(rawPt.x, rawPt.y, p, ts);
         const last = pts[pts.length - 1];
         // Zoom-aware sub-pixel sampling so writing small letters while zoomed IN stays silky smooth!
-        const minGap = 0.8 / Math.max(0.6, this.zoom);
+        const minGap = 0.65 / Math.max(0.6, this.zoom);
         if (!last || Math.hypot(sm.x - last.x, sm.y - last.y) >= minGap) {
-          pts.push({ x: sm.x, y: sm.y, p: sm.p, t: ts });
+          pts.push({ x: sm.x, y: sm.y, p: sm.p, t: ts, ...(tx || ty ? { tx, ty } : {}) });
         }
+      }
+      // Capture browser-predicted next nib point(s) for ultra-low-latency live preview only
+      if (typeof e.getPredictedEvents === 'function' && !ruler) {
+        const predicted = e.getPredictedEvents().slice(0, 2);
+        this.drawSession.predictedPts = predicted.map((pe) => {
+          const ppt = this.clientToPage(pe.clientX, pe.clientY);
+          const pp = pe.pointerType === 'pen' ? (pe.pressure > 0 ? pe.pressure : 0.45) : 0.52;
+          return { x: ppt.x, y: ppt.y, p: pp, t: pe.timeStamp ? Math.round(pe.timeStamp) : lastRawTs + 8 };
+        });
+      } else {
+        this.drawSession.predictedPts = null;
       }
       this.scheduleShapeSnap();
       this.scheduleLiveRedraw();

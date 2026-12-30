@@ -1515,6 +1515,77 @@
   }
 }
 
+/* Floating Pomodoro Study Timer */
+.study-timer {
+  position: absolute;
+  top: 54px;
+  right: 14px;
+  z-index: 44;
+  width: 214px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.st-modes {
+  display: flex;
+  gap: 2px;
+  background: var(--bg-surface-2);
+  padding: 2px;
+  border-radius: 8px;
+}
+
+.st-mode-btn {
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.st-mode-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-xs);
+}
+
+.st-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-time {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.st-time.running {
+  color: var(--accent);
+}
+
+.st-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Lasso Selection Floating Bar */
 .lasso-bar {
   position: absolute;

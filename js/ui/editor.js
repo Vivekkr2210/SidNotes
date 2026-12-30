@@ -17,6 +17,7 @@ import { PageCanvasController } from '../canvas/pageEngine.js';
 import { generateThumbnailDataUrl, clearImageCache, renderPageToCanvas } from '../canvas/renderer.js';
 import { FloatingToolbar } from './toolbar.js';
 import { AudioDrawer } from './audio.js';
+import { StudyTimerWidget } from './studyTimer.js';
 import { RulerOverlay } from './ruler.js';
 import { createColorWheel } from './colorWheel.js';
 import { importDocumentsToPages, openImportDocumentModal } from '../import/docImporter.js';
@@ -34,6 +35,7 @@ import {
   openShapeLabelModal,
   openLinkModal,
   openSnapshotsModal,
+  openStudyStatusModal,
   confirmDialog
 } from './modals.js';
 
@@ -125,10 +127,12 @@ export class EditorView {
     this.controllers = [];
     this.toolbar?.destroy();
     this.audioDrawer?.destroy();
+    this.studyTimer?.destroy();
     this.ruler?.destroy();
     clearImageCache();
     this.toolbar = null;
     this.audioDrawer = null;
+    this.studyTimer = null;
     this.ruler = null;
     this.splitNoteId = null;
     this.activeSelectionCtrl = null;
@@ -281,6 +285,15 @@ export class EditorView {
       }
     }, icon('tape', 18));
 
+    this.timerTopBtn = el('button', {
+      class: 'icon-btn sm',
+      title: 'Pomodoro / Focus Study Timer',
+      onclick: () => {
+        const on = this.studyTimer?.toggle();
+        this.timerTopBtn.classList.toggle('active', !!on);
+      }
+    }, icon('history', 18));
+
     this.splitBtn = el('button', {
       class: 'icon-btn sm',
       title: 'Split View — view another notebook or PDF side-by-side',
@@ -321,6 +334,7 @@ export class EditorView {
         this.zoomGroup,
         this.rulerTopBtn,
         this.studyBtn,
+        this.timerTopBtn,
         this.splitBtn,
         this.audioToggleBtn,
         exportBtn,
@@ -586,6 +600,10 @@ export class EditorView {
         this.rulerTopBtn?.classList.remove('active');
         this.toolbar?.render();
       }
+    });
+
+    this.studyTimer = new StudyTimerWidget(this.stageEl, {
+      onClose: () => this.timerTopBtn?.classList.remove('active')
     });
 
     this.toolbar = new FloatingToolbar(this.stageEl, {
@@ -1277,6 +1295,7 @@ export class EditorView {
   }
 
   renderPageDrawer() {
+    const prevScroll = this.pageListEl.scrollTop || 0;
     this.renderPageDrawerChrome();
     this.pageListEl.innerHTML = '';
     const entries = this.pages.map((p, idx) => ({ p, idx })).filter(({ p }) => !this.bookmarksOnly || !!p.bookmarked);
@@ -1380,6 +1399,10 @@ export class EditorView {
       }
       this.pageListEl.appendChild(item);
     });
+    if (prevScroll > 0) {
+      this.pageListEl.scrollTop = prevScroll;
+      requestAnimationFrame(() => { this.pageListEl.scrollTop = prevScroll; });
+    }
   }
 
   async deleteSelectedPages() {
@@ -1753,6 +1776,22 @@ export class EditorView {
           });
         }
       }, [icon('book', 16), 'Customize Notebook Cover']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          openStudyStatusModal({
+            note: this.note,
+            onSave: async ({ studyStatus, reviewDate }) => {
+              this.note.studyStatus = studyStatus;
+              this.note.reviewDate = reviewDate;
+              await this.persistNoteMeta();
+              syncManager.schedulePush();
+              showToast('Study status updated', 'success', 1300);
+            }
+          });
+        }
+      }, [icon('history', 16), 'Study Status & Review Date']),
       el('button', {
         class: 'menu-item',
         onclick: () => { closePopover(); this.openTagsModal(); }

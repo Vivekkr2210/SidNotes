@@ -94,10 +94,21 @@ export async function putFolder(folder) {
 export async function deleteFolder(folderId) {
   await recordTombstone('folder', folderId);
   return tx(['folders', 'notes'], 'readwrite', async (t) => {
-    t.objectStore('folders').delete(folderId);
+    const fStore = t.objectStore('folders');
+    const existing = await reqToPromise(fStore.get(folderId));
+    const promotedParent = existing?.parentId || null;
+    fStore.delete(folderId);
+    // Promote any direct sub-folders up cleanly so nothing is orphaned
+    const allFolders = await reqToPromise(fStore.getAll());
+    for (const cf of allFolders) {
+      if (cf.parentId === folderId) {
+        cf.parentId = promotedParent;
+        fStore.put(cf);
+      }
+    }
     const notes = await reqToPromise(t.objectStore('notes').index('folderId').getAll(folderId));
     for (const n of notes) {
-      n.folderId = null;
+      n.folderId = promotedParent;
       n.updatedAt = Date.now();
       t.objectStore('notes').put(n);
     }

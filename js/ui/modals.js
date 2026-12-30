@@ -1,7 +1,7 @@
 // Reusable modals, popovers, confirm dialog, Template Picker & Settings for SidNotes
 import { el, formatBytes, showToast } from '../utils.js';
 import { icon } from '../icons.js';
-import { store, FOLDER_COLORS } from '../state.js';
+import { store, FOLDER_COLORS, getFolderDescendantIds, getIndentedFolders } from '../state.js';
 import { TEMPLATES, PAPER_COLORS, DEFAULT_TEMPLATE_OPTIONS, createTemplateThumbCanvas } from '../canvas/templates.js';
 import { getStorageEstimate } from '../db.js';
 import { exportFullBackup, parsePageRange, exportPagesWithOptions } from '../export/exporter.js';
@@ -248,7 +248,11 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
 
   const folderSelect = el('select', { class: 'input' }, [
     el('option', { value: '', text: 'No folder (All Notes)' }),
-    ...store.folders.map((f) => el('option', { value: f.id, text: f.name, selected: f.id === selectedFolder }))
+    ...getIndentedFolders(store.folders).map(({ folder: f, depth }) => el('option', {
+      value: f.id,
+      text: `${'  '.repeat(depth)}${depth > 0 ? '└ ' : ''}${f.name}`,
+      selected: f.id === selectedFolder
+    }))
   ]);
   folderSelect.addEventListener('change', () => { selectedFolder = folderSelect.value || null; });
 
@@ -491,14 +495,34 @@ export function openTemplateModal({ currentTemplate, currentPaperColor, currentO
   });
 }
 
-export function openFolderModal({ existing = null, onSave }) {
+export function openFolderModal({ existing = null, defaultParentId = null, defaultIsSubject = false, onSave }) {
   let color = existing?.color || FOLDER_COLORS[0];
+  let parentId = existing ? (existing.parentId || null) : (defaultParentId || null);
+  let isSubject = existing ? !!existing.isSubject : !!defaultIsSubject;
   const input = el('input', {
     class: 'input',
     type: 'text',
-    placeholder: 'e.g., Physics, Journal, Sketches',
+    placeholder: 'e.g., Physics, Unit 2, Assignments',
     value: existing?.name || ''
   });
+
+  const subjectCheck = el('input', {
+    type: 'checkbox',
+    checked: isSubject,
+    onchange: (e) => { isSubject = e.target.checked; }
+  });
+
+  const excluded = existing ? getFolderDescendantIds(store.folders, existing.id) : null;
+  const parentOptions = getIndentedFolders(store.folders, excluded);
+  const parentSelect = el('select', { class: 'input' }, [
+    el('option', { value: '', text: 'None (Top-Level Folder)', selected: !parentId }),
+    ...parentOptions.map(({ folder: f, depth }) => el('option', {
+      value: f.id,
+      text: `${'  '.repeat(depth)}${depth > 0 ? '└ ' : ''}${f.name}`,
+      selected: f.id === parentId
+    }))
+  ]);
+  parentSelect.addEventListener('change', () => { parentId = parentSelect.value || null; });
 
   const swatches = el('div', { class: 'swatch-grid' });
   const renderSwatches = () => {
@@ -514,16 +538,24 @@ export function openFolderModal({ existing = null, onSave }) {
   renderSwatches();
 
   const modal = openModal({
-    title: existing ? 'Rename Folder' : 'New Folder',
+    title: existing ? 'Edit Folder' : (defaultParentId ? 'New Sub-Folder' : 'New Folder'),
     size: 'narrow',
     body: [
       el('label', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Folder Name' }),
         input
       ]),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Parent Folder (optional)' }),
+        parentSelect
+      ]),
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Color' }),
         swatches
+      ]),
+      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--text-1)', cursor: 'pointer', paddingTop: '2px' } }, [
+        subjectCheck,
+        el('span', { text: 'Mark as Subject (show in Dashboard Subject Progress)' })
       ])
     ],
     footer: [
@@ -535,7 +567,7 @@ export function openFolderModal({ existing = null, onSave }) {
           const name = input.value.trim();
           if (!name) return showToast('Please enter a folder name', 'error');
           modal.close();
-          onSave?.({ name, color });
+          onSave?.({ name, color, parentId, isSubject });
         }
       })
     ]
@@ -1083,6 +1115,130 @@ export function openSnapshotsModal({ snapshots = [], onRestore }) {
     size: 'narrow',
     body: listEl,
     footer: [el('button', { class: 'btn btn-primary', text: 'Done', onclick: () => modal.close() })]
+  });
+}
+
+export function getTodayIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isNoteDueForReview(note) {
+  if (!note || note.trashed || !note.reviewDate) return false;
+  if (note.studyStatus === 'mastered') return false;
+  return note.reviewDate <= getTodayIso();
+}
+
+export function getStudyStatusMeta(status) {
+  if (status === 'todo') return { id: 'todo', label: 'To Read' };
+  if (status === 'revising') return { id: 'revising', label: 'Revising' };
+  if (status === 'mastered') return { id: 'mastered', label: 'Mastered' };
+  return null;
+}
+
+export function openStudyStatusModal({ note, onSave }) {
+  let studyStatus = note?.studyStatus || '';
+  let reviewDate = note?.reviewDate || '';
+
+  const statusRow = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' } });
+  const renderStatuses = () => {
+    statusRow.innerHTML = '';
+    for (const s of [
+      { id: '', label: 'None' },
+      { id: 'todo', label: 'To Read' },
+      { id: 'revising', label: 'Revising' },
+      { id: 'mastered', label: 'Mastered' }
+    ]) {
+      statusRow.appendChild(el('button', {
+        class: `chip ${studyStatus === s.id ? 'active' : ''}`,
+        style: { justifyContent: 'center', height: '32px', fontSize: '12px' },
+        text: s.label,
+        onclick: () => {
+          studyStatus = s.id;
+          if (studyStatus === 'mastered') {
+            reviewDate = '';
+            dateInp.value = '';
+          }
+          renderStatuses();
+        }
+      }));
+    }
+  };
+
+  const dateInp = el('input', {
+    class: 'input',
+    type: 'date',
+    value: reviewDate,
+    onchange: (e) => { reviewDate = e.target.value; }
+  });
+
+  const addDaysIso = (days) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const presets = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, [
+    ...[
+      { label: 'Today', days: 0 },
+      { label: '+1 day', days: 1 },
+      { label: '+3 days', days: 3 },
+      { label: '+7 days', days: 7 },
+      { label: '+14 days', days: 14 }
+    ].map((p) => el('button', {
+      class: 'chip',
+      style: { height: '28px', fontSize: '11.5px' },
+      text: p.label,
+      onclick: () => {
+        reviewDate = addDaysIso(p.days);
+        dateInp.value = reviewDate;
+        if (!studyStatus || studyStatus === 'mastered') {
+          studyStatus = 'revising';
+          renderStatuses();
+        }
+      }
+    })),
+    el('button', {
+      class: 'chip',
+      style: { height: '28px', fontSize: '11.5px' },
+      text: 'Clear Date',
+      onclick: () => { reviewDate = ''; dateInp.value = ''; }
+    })
+  ]);
+
+  renderStatuses();
+
+  const modal = openModal({
+    title: 'Study Status & Review Date',
+    size: 'narrow',
+    body: [
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Revision Progress' }),
+        statusRow
+      ]),
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Next Review Date (Spaced Repetition)' }),
+        dateInp
+      ]),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Quick Schedule' }),
+        presets
+      ])
+    ],
+    footer: [
+      el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Save',
+        onclick: () => { modal.close(); onSave?.({ studyStatus, reviewDate }); }
+      })
+    ]
   });
 }
 

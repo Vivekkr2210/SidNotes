@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sidnotes-v31';
+const CACHE_VERSION = 'sidnotes-v40';
 const APP_SHELL = [
   './',
   './index.html',
@@ -31,6 +31,7 @@ const APP_SHELL = [
   './js/ui/editor.js',
   './js/ui/toolbar.js',
   './js/ui/ruler.js',
+  './js/ui/studyTimer.js',
   './js/ui/mediaLayer.js',
   './js/ui/stickers.js',
   './js/ui/audio.js',
