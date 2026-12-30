@@ -22,6 +22,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -34,6 +35,7 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingAudioRequest;
+    private long lastBackAt = 0;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -152,16 +154,38 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl("https://appassets.androidplatform.net/www/index.html");
-    }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView == null) {
+                    finish();
+                    return;
+                }
+                webView.evaluateJavascript(
+                        "(function(){try{return window.__sidNotesHandleBack?!!window.__sidNotesHandleBack():false;}catch(e){return false;}})()",
+                        value -> {
+                            if ("true".equals(value)) {
+                                lastBackAt = 0;
+                                return;
+                            }
+                            if (webView.canGoBack()) {
+                                lastBackAt = 0;
+                                webView.goBack();
+                                return;
+                            }
+                            long now = System.currentTimeMillis();
+                            if (now - lastBackAt < 2000) {
+                                finish();
+                            } else {
+                                lastBackAt = now;
+                                Toast.makeText(MainActivity.this, "Swipe back again to exit", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                );
+            }
+        });
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        webView.loadUrl("https://appassets.androidplatform.net/www/index.html");
     }
 
     class DownloadBridge {

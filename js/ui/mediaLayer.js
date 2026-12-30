@@ -236,6 +236,7 @@ export class MediaLayer {
 
     // Select & drag
     wrapper.addEventListener('pointerdown', (e) => {
+      if (this.layerEl.classList.contains('read-only')) return;
       if (e.target.closest('.media-handle-resize, .media-item-bar, .text-editable')) return;
       e.stopPropagation();
       this.selectedId = item.id;

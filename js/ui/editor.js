@@ -53,6 +53,9 @@ export class EditorView {
     this.zoom = 1;
     this.pageThumbs = new Map();
     this.drawerOpen = window.innerWidth > 900;
+    this.readMode = false;
+    this.isFullscreen = false;
+    this._drawerBeforeFs = null;
     this.selectMode = false;
     this.selectedPageIds = new Set();
 
@@ -104,6 +107,9 @@ export class EditorView {
     }
 
     this.activeIndex = 0;
+    this.readMode = false;
+    this.isFullscreen = false;
+    this._drawerBeforeFs = null;
     this.history = [];
     this.redoStack = [];
     this.pageThumbs.clear();
@@ -138,15 +144,145 @@ export class EditorView {
     this.activeSelectionCtrl = null;
     this.activeShapeCtrl = null;
     this.activeShape = null;
+    this.readMode = false;
+    this.isFullscreen = false;
+    this._drawerBeforeFs = null;
+    this.mountEl?.classList.remove('read-mode', 'is-fullscreen');
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
   }
 
   async closeAndReturn() {
-    if (this.note) {
-      await this.persistDirtyPages();
-      await this.refreshThumbForPage(0, true);
+    if (this._isClosing) return;
+    this._isClosing = true;
+    try {
+      if (this.note) {
+        await this.persistDirtyPages();
+        await this.refreshThumbForPage(0, true);
+      }
+      this.destroy();
+      this.onBack();
+    } finally {
+      this._isClosing = false;
     }
-    this.destroy();
-    this.onBack();
+  }
+
+  setDrawerOpen(open) {
+    this.drawerOpen = Boolean(open);
+    this.pageDrawerEl?.classList.toggle('collapsed', !this.drawerOpen);
+    this.drawerToggleBtn?.classList.toggle('active', this.drawerOpen);
+  }
+
+  async setFullscreen(enabled) {
+    const on = Boolean(enabled);
+    if (this.isFullscreen === on) return;
+    this.isFullscreen = on;
+
+    if (on) {
+      closePopover();
+      this._drawerBeforeFs = this.drawerOpen;
+      this.setDrawerOpen(false);
+      this.mountEl.classList.add('is-fullscreen');
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // Best-effort OS fullscreen — in-app Focus Full Screen stays active either way
+      }
+    } else {
+      this.mountEl.classList.remove('is-fullscreen');
+      if (this._drawerBeforeFs !== null) {
+        this.setDrawerOpen(this._drawerBeforeFs);
+        this._drawerBeforeFs = null;
+      }
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // Ignore OS fullscreen exit errors
+      }
+    }
+
+    if (this.fullscreenBtn) {
+      this.fullscreenBtn.innerHTML = '';
+      this.fullscreenBtn.append(icon(on ? 'minimize' : 'maximize', 17));
+      this.fullscreenBtn.classList.toggle('active', on);
+      this.fullscreenBtn.title = on ? 'Exit Full Screen (F)' : 'Full Screen (F)';
+    }
+
+    if (this.scrollerEl) {
+      const widest = Math.max(...this.pages.map((p) => p.width * this.zoom), 0);
+      this.scrollerEl.classList.toggle('zoomed-x', widest > this.scrollerEl.clientWidth - 24);
+    }
+  }
+
+  async setReadMode(enabled) {
+    const on = Boolean(enabled);
+    if (this.readMode === on) return;
+    this.readMode = on;
+
+    if (on) {
+      closePopover();
+      this.lassoBar?.classList.add('hidden');
+      this.shapeBar?.classList.add('hidden');
+      if (this.selectMode) this.togglePageSelectMode(false);
+      if (this.ruler?.visible) {
+        this.ruler.toggle();
+        this.rulerTopBtn?.classList.remove('active');
+      }
+      for (const c of this.controllers) {
+        c.clearSelection();
+        c.clearShapeSelection();
+        c.mediaLayer.clearSelection();
+      }
+      await this.persistDirtyPages();
+    }
+
+    this.mountEl.classList.toggle('read-mode', on);
+    if (this.titleInput) this.titleInput.readOnly = on;
+
+    if (this.readModeBtn) {
+      this.readModeBtn.classList.toggle('active', on);
+      this.readModeBtn.innerHTML = '';
+      this.readModeBtn.append(
+        icon(on ? 'edit' : 'bookOpen', 15),
+        this.readModeLabel = el('span', { class: 'read-mode-label', text: on ? 'Reading' : 'Read' })
+      );
+      this.readModeBtn.title = on
+        ? 'Exit Read Mode and resume editing (V)'
+        : 'Read Mode — lock editing for distraction-free scrolling & study (V)';
+    }
+    if (this.fsReadBtn) {
+      this.fsReadBtn.innerHTML = '';
+      this.fsReadBtn.append(
+        icon(on ? 'edit' : 'bookOpen', 14),
+        el('span', { text: on ? 'Edit' : 'Read' })
+      );
+    }
+
+    for (const c of this.controllers) {
+      c.readMode = on;
+      c.syncTouchAction();
+      c.mediaLayerEl.querySelectorAll('.text-editable, [contenteditable]').forEach((node) => {
+        node.setAttribute('contenteditable', on ? 'false' : 'true');
+      });
+    }
+
+    if (this.scrollerEl) {
+      const widest = Math.max(...this.pages.map((p) => p.width * this.zoom), 0);
+      this.scrollerEl.classList.toggle('zoomed-x', widest > this.scrollerEl.clientWidth - 24);
+    }
+
+    this.renderPageDrawer();
+
+    showToast(
+      on ? 'Read Mode ON — editing locked (tap tape & links anytime)' : 'Edit Mode ON',
+      'info',
+      1700
+    );
   }
 
   computeInitialZoom() {
@@ -225,6 +361,15 @@ export class EditorView {
     this.undoBtn = el('button', { class: 'icon-btn sm', title: 'Undo (Ctrl+Z)', disabled: true, onclick: () => this.undo() }, icon('undo', 18));
     this.redoBtn = el('button', { class: 'icon-btn sm', title: 'Redo (Ctrl+Y)', disabled: true, onclick: () => this.redo() }, icon('redo', 18));
 
+    this.readModeBtn = el('button', {
+      class: `read-mode-pill ${this.readMode ? 'active' : ''}`,
+      title: 'Read Mode — lock editing for distraction-free scrolling & study (V)',
+      onclick: () => this.setReadMode(!this.readMode)
+    }, [
+      icon(this.readMode ? 'edit' : 'bookOpen', 15),
+      this.readModeLabel = el('span', { class: 'read-mode-label', text: this.readMode ? 'Reading' : 'Read' })
+    ]);
+
     this.palmBtn = el('button', {
       class: `palm-pill ${store.palmRejection ? 'active' : ''}`,
       title: 'Palm rejection: when ON, stylus writes and finger strictly scrolls',
@@ -270,7 +415,7 @@ export class EditorView {
     }, icon('mic', 18));
 
     this.rulerTopBtn = el('button', {
-      class: 'icon-btn sm',
+      class: 'icon-btn sm editor-edit-only',
       title: 'Toggle Ruler / Protractor (G)',
       onclick: () => this.toggleRuler()
     }, icon('ruler', 18));
@@ -309,6 +454,12 @@ export class EditorView {
       }
     }, icon('export', 18));
 
+    this.fullscreenBtn = el('button', {
+      class: 'icon-btn sm',
+      title: 'Full Screen (F)',
+      onclick: () => this.setFullscreen(!this.isFullscreen)
+    }, icon('maximize', 17));
+
     const moreBtn = el('button', {
       class: 'icon-btn sm',
       title: 'More options & export',
@@ -317,19 +468,17 @@ export class EditorView {
 
     const topbar = el('header', { class: 'editor-topbar' }, [
       el('button', { class: 'icon-btn sm', title: 'Back to library', onclick: () => this.closeAndReturn() }, icon('back', 20)),
-      el('button', {
+      this.drawerToggleBtn = el('button', {
         class: `icon-btn sm ${this.drawerOpen ? 'active' : ''}`,
         title: 'Toggle pages sidebar',
-        onclick: (e) => {
-          this.drawerOpen = !this.drawerOpen;
-          this.pageDrawerEl.classList.toggle('collapsed', !this.drawerOpen);
-          e.currentTarget.classList.toggle('active', this.drawerOpen);
-        }
+        onclick: () => this.setDrawerOpen(!this.drawerOpen)
       }, icon('pages', 18)),
       el('div', { class: 'editor-title-wrap' }, [this.titleInput, this.saveDot]),
       el('div', { class: 'editor-topbar-spacer' }),
       el('div', { class: 'editor-topbar-center' }, [this.undoBtn, this.redoBtn]),
       el('div', { class: 'editor-topbar-right' }, [
+        this.readModeBtn,
+        this.fullscreenBtn,
         this.palmBtn,
         this.zoomGroup,
         this.rulerTopBtn,
@@ -360,6 +509,20 @@ export class EditorView {
     }, [icon('pageAdd', 18), 'Add Next Page']);
     this.scrollerEl = el('div', { class: 'doc-scroller' }, [this.docColumnEl, this.addPageBottomBtn]);
     this.stageEl = el('div', { class: 'canvas-stage' }, this.scrollerEl);
+
+    // Floating Full-Screen controls (only visible while in Full Screen mode)
+    this.fsReadBtn = el('button', {
+      class: 'fs-pill-btn',
+      title: 'Toggle Read Mode (V)',
+      onclick: () => this.setReadMode(!this.readMode)
+    }, [icon(this.readMode ? 'edit' : 'bookOpen', 14), el('span', { text: this.readMode ? 'Edit' : 'Read' })]);
+    this.fsExitBtn = el('button', {
+      class: 'fs-pill-btn primary',
+      title: 'Exit Full Screen (F / Esc)',
+      onclick: () => this.setFullscreen(false)
+    }, [icon('minimize', 14), el('span', { text: 'Exit Full Screen' })]);
+    this.fsControlsEl = el('div', { class: 'fs-controls' }, [this.fsReadBtn, this.fsExitBtn]);
+    this.stageEl.appendChild(this.fsControlsEl);
 
     // Floating Lasso Selection Bar (includes "Edit Shape" when shapes are inside the lasso!)
     this.lassoEditShapeBtn = el('button', {
@@ -492,7 +655,7 @@ export class EditorView {
   }
 
   toggleRuler() {
-    if (!this.ruler) return;
+    if (this.readMode || !this.ruler) return;
     const on = this.ruler.toggle();
     this.rulerTopBtn?.classList.toggle('active', on);
     this.toolbar?.render();
@@ -687,6 +850,7 @@ export class EditorView {
     return new PageCanvasController(page, idx, {
       totalPages: this.pages.length,
       zoom: this.zoom,
+      readMode: this.readMode,
       onFocus: (ctrl) => {
         const i = this.controllers.indexOf(ctrl);
         if (i >= 0 && i !== this.activeIndex) {
@@ -1312,7 +1476,7 @@ export class EditorView {
       const isChecked = this.selectedPageIds.has(p.id);
       const item = el('div', {
         class: `page-thumb-item ${idx === this.activeIndex && !this.selectMode ? 'active' : ''} ${this.selectMode && isChecked ? 'multi-selected' : ''} ${p.bookmarked ? 'bookmarked' : ''}`,
-        draggable: !this.selectMode && !this.bookmarksOnly && this.pages.length > 1,
+        draggable: !this.readMode && !this.selectMode && !this.bookmarksOnly && this.pages.length > 1,
         onclick: () => {
           if (this.selectMode) {
             if (isChecked) this.selectedPageIds.delete(p.id);
@@ -1700,6 +1864,21 @@ export class EditorView {
         class: 'menu-item',
         onclick: () => {
           closePopover();
+          this.setReadMode(!this.readMode);
+        }
+      }, [icon(this.readMode ? 'edit' : 'bookOpen', 16), this.readMode ? 'Exit Read Mode (Edit)' : 'Enter Read Mode (V)']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
+          this.setFullscreen(!this.isFullscreen);
+        }
+      }, [icon(this.isFullscreen ? 'minimize' : 'maximize', 16), this.isFullscreen ? 'Exit Full Screen (F)' : 'Full Screen (F)']),
+      el('div', { class: 'menu-sep' }),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => {
+          closePopover();
           openTemplateModal({
             title: 'Template & Orientation',
             currentTemplate: page?.template,
@@ -1913,11 +2092,14 @@ export class EditorView {
     this._touchGesture = null;
 
     this._onTouchDown = (e) => {
-      if (e.pointerType !== 'touch') return;
-      if (e.target.closest('.floating-toolbar, .lasso-bar, .page-nav-pill, .audio-drawer, .media-item-text .text-editable')) return;
-      this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const allowPenScroll = this.readMode && e.pointerType === 'pen';
+      if (e.pointerType !== 'touch' && !allowPenScroll) return;
+      if (e.target.closest('.floating-toolbar, .lasso-bar, .page-nav-pill, .audio-drawer, .fs-controls, .media-item-text .text-editable, .media-link-pill')) return;
+      if (e.pointerType === 'touch') {
+        this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
 
-      if (this._activeTouches.size === 2) {
+      if (e.pointerType === 'touch' && this._activeTouches.size === 2) {
         const [a, b] = [...this._activeTouches.values()];
         const dist = Math.max(12, Math.hypot(b.x - a.x, b.y - a.y));
         this._touchGesture = {
@@ -1927,10 +2109,11 @@ export class EditorView {
           lastMidX: (a.x + b.x) / 2,
           lastMidY: (a.y + b.y) / 2
         };
-      } else if (this._activeTouches.size === 1 && (store.palmRejection || store.tool.activeTool === 'hand')) {
+      } else if (allowPenScroll || (this._activeTouches.size === 1 && (this.readMode || store.palmRejection || store.tool.activeTool === 'hand'))) {
         this._touchGesture = {
           mode: 'scroll',
           pointerId: e.pointerId,
+          pointerType: e.pointerType,
           lastX: e.clientX,
           lastY: e.clientY
         };
@@ -1938,8 +2121,11 @@ export class EditorView {
     };
 
     this._onTouchMove = (e) => {
-      if (e.pointerType !== 'touch' || !this._activeTouches.has(e.pointerId)) return;
-      this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const isPenScroll = this._touchGesture?.mode === 'scroll' && this._touchGesture?.pointerType === 'pen' && e.pointerId === this._touchGesture.pointerId;
+      if (!isPenScroll && (e.pointerType !== 'touch' || !this._activeTouches.has(e.pointerId))) return;
+      if (e.pointerType === 'touch') {
+        this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
       if (!this._touchGesture) return;
 
       if (this._touchGesture.mode === 'pinch' && this._activeTouches.size >= 2) {
@@ -1956,7 +2142,7 @@ export class EditorView {
         this.applyZoom(this._touchGesture.startZoom * ratio, mx, my);
       } else if (this._touchGesture.mode === 'scroll' && e.pointerId === this._touchGesture.pointerId) {
         // Never scroll from palm/finger if a stylus is actively writing on any page!
-        if (this.controllers.some((c) => c.drawSession?.pointerType === 'pen' || c.laserActive)) return;
+        if (!isPenScroll && this.controllers.some((c) => c.drawSession?.pointerType === 'pen' || c.laserActive)) return;
         const dx = e.clientX - this._touchGesture.lastX;
         const dy = e.clientY - this._touchGesture.lastY;
         this._touchGesture.lastX = e.clientX;
@@ -1967,6 +2153,10 @@ export class EditorView {
     };
 
     this._onTouchEnd = (e) => {
+      if (e.pointerType === 'pen' && this._touchGesture?.pointerType === 'pen' && e.pointerId === this._touchGesture.pointerId) {
+        this._touchGesture = null;
+        return;
+      }
       if (e.pointerType !== 'touch') return;
       this._activeTouches.delete(e.pointerId);
       if (this._activeTouches.size < 2 && this._touchGesture?.mode === 'pinch') {
@@ -1994,19 +2184,43 @@ export class EditorView {
 
     this._onKeyDown = (e) => {
       const inEditable = e.target.closest('input, textarea, [contenteditable="true"]');
+      if (!inEditable && e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        this.setReadMode(!this.readMode);
+        return;
+      }
+      if (!inEditable && e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        this.setFullscreen(!this.isFullscreen);
+        return;
+      }
+      if (!inEditable && e.key === 'Escape' && this.isFullscreen && !document.getElementById('modal-root')?.children.length && !document.getElementById('popover-root')?.children.length) {
+        this.setFullscreen(false);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inEditable) {
+        if (this.readMode) return;
         e.preventDefault();
         if (e.shiftKey) this.redo();
         else this.undo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inEditable) {
+        if (this.readMode) return;
         e.preventDefault();
         this.redo();
         return;
       }
       if (inEditable) return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (e.key === '+' || e.key === '=') {
+        this.applyZoom(this.zoom * 1.15);
+      } else if (e.key === '-') {
+        this.applyZoom(this.zoom / 1.15);
+      } else if (e.key === '0') {
+        this.fitToWidth();
+      } else if (e.key === '?') {
+        openShortcutsModal();
+      } else if (this.readMode) {
+        return;
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (this.activeShapeCtrl?.selectedShapeId) {
           e.preventDefault();
           this.activeShapeCtrl.deleteSelectedShape();
@@ -2017,12 +2231,6 @@ export class EditorView {
           e.preventDefault();
           this.currentCtrl.mediaLayer.deleteItem(this.currentCtrl.mediaLayer.selectedId);
         }
-      } else if (e.key === '+' || e.key === '=') {
-        this.applyZoom(this.zoom * 1.15);
-      } else if (e.key === '-') {
-        this.applyZoom(this.zoom / 1.15);
-      } else if (e.key === '0') {
-        this.fitToWidth();
       } else if (e.key.toLowerCase() === 'p') this.toolbar?.setTool('pen');
       else if (e.key.toLowerCase() === 'h') this.toolbar?.setTool('highlighter');
       else if (e.key.toLowerCase() === 's') this.toolbar?.setTool('tape');
@@ -2031,10 +2239,10 @@ export class EditorView {
       else if (e.key.toLowerCase() === 't') this.toolbar?.setTool('text');
       else if (e.key.toLowerCase() === 'r') this.toolbar?.setTool('laser');
       else if (e.key.toLowerCase() === 'g') this.toggleRuler();
-      else if (e.key === '?') openShortcutsModal();
     };
 
     this._onPaste = async (e) => {
+      if (this.readMode) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const it of items) {
@@ -2046,8 +2254,26 @@ export class EditorView {
       }
     };
 
+    this._onFullscreenChange = () => {
+      if (!document.fullscreenElement && this.isFullscreen) {
+        this.isFullscreen = false;
+        this.mountEl.classList.remove('is-fullscreen');
+        if (this._drawerBeforeFs !== null) {
+          this.setDrawerOpen(this._drawerBeforeFs);
+          this._drawerBeforeFs = null;
+        }
+        if (this.fullscreenBtn) {
+          this.fullscreenBtn.innerHTML = '';
+          this.fullscreenBtn.append(icon('maximize', 17));
+          this.fullscreenBtn.classList.remove('active');
+          this.fullscreenBtn.title = 'Full Screen (F)';
+        }
+      }
+    };
+
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('paste', this._onPaste);
+    document.addEventListener('fullscreenchange', this._onFullscreenChange);
   }
 
   unbindGlobalEvents() {
@@ -2062,5 +2288,6 @@ export class EditorView {
     }
     if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
     if (this._onPaste) window.removeEventListener('paste', this._onPaste);
+    if (this._onFullscreenChange) document.removeEventListener('fullscreenchange', this._onFullscreenChange);
   }
 }

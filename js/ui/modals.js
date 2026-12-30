@@ -67,16 +67,31 @@ export function openPopover(anchorEl, contentEl, opts = {}) {
   return { close: closePopover, card };
 }
 
+const modalCloseStack = [];
+
+export function closeTopModal() {
+  if (!modalCloseStack.length) return false;
+  const close = modalCloseStack[modalCloseStack.length - 1];
+  close();
+  return true;
+}
+
 export function openModal({ title, body, footer, size = '', onClose }) {
   const root = document.getElementById('modal-root');
   if (!root) return { close: () => {} };
 
   const backdrop = el('div', { class: 'modal-backdrop' });
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
+    const idx = modalCloseStack.indexOf(close);
+    if (idx !== -1) modalCloseStack.splice(idx, 1);
     backdrop.remove();
     document.removeEventListener('keydown', onKey);
     onClose?.();
   };
+  modalCloseStack.push(close);
   const onKey = (e) => {
     if (e.key === 'Escape') close();
   };
@@ -953,6 +968,8 @@ export function openShortcutsModal() {
     ['T', 'Text box tool'],
     ['R', 'Laser pointer'],
     ['G', 'Toggle on-canvas Ruler'],
+    ['V', 'Toggle Read Mode (lock editing)'],
+    ['F', 'Toggle Full Screen'],
     ['Ctrl + Z / Ctrl + Y', 'Undo / Redo (incl. page ops)'],
     ['Ctrl + N', 'Quick Capture note (Inbox)'],
     ['Alt (while dragging)', 'Temporarily bypass alignment snap'],

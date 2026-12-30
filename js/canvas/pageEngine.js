@@ -44,6 +44,8 @@ export class PageCanvasController {
     this.onOpenLink = opts.onOpenLink || (() => {});
     this.getRecordingInfo = opts.getRecordingInfo || (() => null);
     this.getRuler = opts.getRuler || (() => null);
+    this.readMode = Boolean(opts.readMode);
+    this._readTapeTap = null;
     this._lastShapeTap = { id: null, time: 0 };
 
     this.drawSession = null;
@@ -152,7 +154,8 @@ export class PageCanvasController {
     // fire pointercancel, and scroll the page instead of drawing.
     // Finger scrolling & 2-finger pinch-zoom are handled cleanly in JS by EditorView.
     this.sheetEl.style.touchAction = 'none';
-    this.mediaLayerEl.classList.toggle('interactive', store.tool.activeTool === 'text');
+    this.mediaLayerEl.classList.toggle('interactive', !this.readMode && store.tool.activeTool === 'text');
+    this.mediaLayerEl.classList.toggle('read-only', this.readMode);
   }
 
   async renderAll() {
@@ -1209,6 +1212,16 @@ export class PageCanvasController {
 
   handlePointerDown(e) {
     if (e.target.closest('.media-item')) return;
+    if (this.readMode) {
+      // In Read Mode, allow tapping reveal-tape strips to quiz yourself; block all editing!
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const pt = this.clientToPage(e.clientX, e.clientY);
+      const hitTp = this.findTapeAtPoint(pt, 8 / Math.max(0.4, this.zoom));
+      if (hitTp) {
+        this._readTapeTap = { pointerId: e.pointerId, tapeId: hitTp.id, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
     // If a pen/stylus is actively drawing, ignore accidental palm/touch contacts completely!
     if (e.pointerType === 'touch' && this.drawSession?.pointerType === 'pen') return;
     // When palm rejection is ON or Hand tool is active, finger touch is handled by EditorView (scroll / pinch-zoom)!
@@ -1473,6 +1486,7 @@ export class PageCanvasController {
   }
 
   handlePointerMove(e) {
+    if (this.readMode) return;
     // Active laser pointer tracking (coalesced for ultra-smooth continuous curves!)
     if (this.laserActive && e.pointerId === this.laserActive.pointerId) {
       if (this.laserActive.mode === 'dot') {
@@ -1812,6 +1826,19 @@ export class PageCanvasController {
   }
 
   handlePointerUp(e) {
+    if (this._readTapeTap && e.pointerId === this._readTapeTap.pointerId) {
+      const tap = this._readTapeTap;
+      this._readTapeTap = null;
+      if (this.readMode && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) {
+        const hitTp = (this.page.tapes || []).find((tp) => tp.id === tap.tapeId);
+        if (hitTp) {
+          hitTp.revealed = !hitTp.revealed;
+          this.redrawInk();
+          this.onChange(this);
+        }
+      }
+      return;
+    }
     if (this.laserActive && e.pointerId === this.laserActive.pointerId) {
       this.laserDot = null;
       this.laserActive = null;

@@ -944,24 +944,6 @@ export class LibraryView {
       this.contentEl.appendChild(this.buildBulkBar(notes));
     }
 
-    // Subtle non-intrusive backup reminder when user has 3+ notes and no backup in 14+ days
-    const backupOverdue = store.notes.filter((n) => !n.trashed).length >= 3 && (!store.lastBackupAt || Date.now() - store.lastBackupAt > 14 * 86400000);
-    if (backupOverdue && store.activeFilter.type !== 'trash') {
-      this.contentEl.appendChild(el('div', { class: 'backup-reminder-bar' }, [
-        el('span', { text: store.lastBackupAt ? 'It has been over 2 weeks since your last backup.' : 'Tip: Export a full backup to protect all your offline notes.' }),
-        el('button', {
-          class: 'btn btn-secondary btn-sm',
-          text: 'Backup Now',
-          onclick: () => openSettingsModal({
-            onBackupImported: async (file) => {
-              await importBackupFile(file);
-              await this.refresh();
-            }
-          })
-        })
-      ]));
-    }
-
     // Always-visible contextual Folder Strip (with breadcrumb trail for nested folders!)
     if (store.activeFilter.type !== 'trash') {
       const activeNotes = store.notes.filter((n) => !n.trashed);
