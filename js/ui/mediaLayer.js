@@ -22,6 +22,7 @@ export class MediaLayer {
     this.urlCache = new Map(); // assetId -> objectURL
     this.activeDrag = null;
     this.onSelectionChange = opts.onSelectionChange || (() => {});
+    this.onOpenLink = opts.onOpenLink || (() => {});
 
     this._onStageDown = (e) => {
       if (!e.target.closest('.media-item') && !e.target.closest('.floating-toolbar, .popover-card, .lasso-bar') && this.selectedId) {
@@ -180,6 +181,31 @@ export class MediaLayer {
     this.onSelectionChange(item.id);
   }
 
+  addLinkItem({ label, targetType, targetId, pageIndex = 0 }) {
+    const page = this.getPage();
+    if (!page) return;
+    this.onBeforeMutate();
+    const w = Math.min(340, Math.max(170, String(label || '').length * 8.5 + 54));
+    const item = {
+      id: uid('lnk'),
+      type: 'link',
+      label: label || (targetType === 'page' ? `Go to Page ${pageIndex + 1}` : 'Open Note'),
+      targetType, // 'page' | 'note'
+      targetId: targetId || null,
+      pageIndex,
+      x: Math.round((page.width - w) / 2),
+      y: 96,
+      w,
+      h: 40
+    };
+    page.items.push(item);
+    this.selectedId = item.id;
+    this.layerEl.classList.add('editing');
+    this.render();
+    this.onChange();
+    this.onSelectionChange(item.id);
+  }
+
   render() {
     const page = this.getPage();
     this.layerEl.innerHTML = '';
@@ -270,6 +296,24 @@ export class MediaLayer {
         this.startResize(e, item, wrapper, 's');
       });
       wrapper.append(handleE, handleS);
+    } else if (item.type === 'link') {
+      const btn = el('button', {
+        class: 'media-link-pill',
+        type: 'button',
+        title: `Open link: ${item.label || ''}`,
+        onclick: (e) => {
+          if (e.detail >= 2 || !this.layerEl.classList.contains('interactive')) {
+            e.stopPropagation();
+            this.onOpenLink(item);
+          }
+        }
+      }, [
+        icon('link', 14),
+        el('span', { class: 'media-link-text', text: item.label || 'Open Link' }),
+        el('span', { class: 'media-link-arrow', text: '↗' })
+      ]);
+      wrapper.appendChild(btn);
+      wrapper.appendChild(this.buildSimpleBar(item));
     }
 
     // Corner resize handle (free width & height for table/text, aspect-ratio for image/sticker)

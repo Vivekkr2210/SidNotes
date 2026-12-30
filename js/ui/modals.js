@@ -128,12 +128,14 @@ export function confirmDialog({ title, message, confirmLabel = 'Confirm', danger
 }
 
 export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
-  let selectedTemplate = 'lined';
-  let selectedPaper = '#FFFFFF';
+  const preset = store.defaultNotePreset || { template: 'lined', paperColor: '#FFFFFF', orientation: 'portrait' };
+  let selectedTemplate = preset.template || 'lined';
+  let selectedPaper = preset.paperColor || '#FFFFFF';
   let selectedFolder = defaultFolderId;
   let noteMode = 'pages'; // 'pages' | 'infinite'
-  let orientation = 'portrait'; // 'portrait' | 'landscape'
+  let orientation = preset.orientation || 'portrait'; // 'portrait' | 'landscape'
   let coverPreset = ''; // '' = live thumbnail
+  let saveAsDefault = false;
 
   const titleInput = el('input', {
     class: 'input',
@@ -286,11 +288,21 @@ export function openNewNoteModal({ defaultFolderId = null, onCreate }) {
       ])
     ],
     footer: [
+      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', marginRight: 'auto', fontSize: '12px', color: 'var(--text-2)', cursor: 'pointer' } }, [
+        el('input', {
+          type: 'checkbox',
+          onchange: (e) => { saveAsDefault = e.target.checked; }
+        }),
+        'Save as default preset'
+      ]),
       el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
       el('button', {
         class: 'btn btn-primary',
-        onclick: () => {
+        onclick: async () => {
           const title = titleInput.value.trim() || `Note ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+          if (saveAsDefault) {
+            await store.updatePref('defaultNotePreset', { template: selectedTemplate, paperColor: selectedPaper, orientation });
+          }
           modal.close();
           onCreate?.({
             title,
@@ -591,6 +603,13 @@ export function openSettingsModal({ onBackupImported }) {
         ]),
         mkSwitch(store.snapShapes, (on) => store.updatePref('snapShapes', on))
       ]),
+      el('div', { class: 'setting-row' }, [
+        el('div', { class: 'setting-meta' }, [
+          el('span', { class: 'setting-label', text: 'Smart Alignment Guides' }),
+          el('span', { class: 'setting-desc', text: 'Show subtle dotted snap lines when moving/resizing shapes (hold Alt to bypass)' })
+        ]),
+        mkSwitch(store.snapAlignment, (on) => store.updatePref('snapAlignment', on))
+      ]),
       (() => {
         const stabVal = el('span', { style: { fontWeight: '700', fontSize: '12.5px', minWidth: '40px', textAlign: 'right' }, text: `${store.inkStabilization ?? 35}%` });
         return el('div', { class: 'setting-row' }, [
@@ -635,10 +654,17 @@ export function openSettingsModal({ onBackupImported }) {
       el('div', { class: 'setting-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '10px', paddingTop: '14px' } }, [
         el('div', { class: 'setting-meta' }, [
           el('span', { class: 'setting-label', text: 'Offline Storage & Backup' }),
-          storageEl
+          storageEl,
+          el('span', {
+            class: 'setting-desc',
+            style: { color: (store.lastBackupAt && Date.now() - store.lastBackupAt < 14 * 86400000) ? 'var(--text-3)' : 'var(--warning)' },
+            text: store.lastBackupAt
+              ? `Last backup: ${new Date(store.lastBackupAt).toLocaleDateString()}`
+              : 'No full backup exported yet — export one to keep your notes extra safe!'
+          })
         ]),
         el('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } }, [
-          el('button', { class: 'btn btn-secondary', onclick: () => exportFullBackup() }, [icon('download', 16), 'Export All Notes (.json)']),
+          el('button', { class: 'btn btn-secondary', onclick: () => exportFullBackup() }, [icon('export', 16), 'Export All Notes (.json)']),
           el('button', {
             class: 'btn btn-secondary',
             onclick: () => {
@@ -652,7 +678,7 @@ export function openSettingsModal({ onBackupImported }) {
               };
               inp.click();
             }
-          }, [icon('upload', 16), 'Restore Backup'])
+          }, [icon('import', 16), 'Restore Backup'])
         ])
       ])
     ],
@@ -694,7 +720,7 @@ export function openExportModal({ note, pages, currentIndex = 0 }) {
       fontWeight: '500'
     }
   });
-  const exportBtn = el('button', { class: 'btn btn-primary' }, [icon('download', 16), 'Export']);
+  const exportBtn = el('button', { class: 'btn btn-primary' }, [icon('export', 16), 'Export']);
 
   const customInput = el('input', {
     class: 'input',
@@ -882,6 +908,181 @@ export function openExportModal({ note, pages, currentIndex = 0 }) {
       includeBg,
       jpegQuality
     });
+  });
+}
+
+export function openShortcutsModal() {
+  const rows = [
+    ['P', 'Pen tool'],
+    ['H', 'Highlighter tool'],
+    ['S', 'Study Reveal Tape tool'],
+    ['E', 'Eraser tool'],
+    ['L', 'Lasso select & align'],
+    ['T', 'Text box tool'],
+    ['R', 'Laser pointer'],
+    ['G', 'Toggle on-canvas Ruler'],
+    ['Ctrl + Z / Ctrl + Y', 'Undo / Redo (incl. page ops)'],
+    ['Ctrl + N', 'Quick Capture note (Inbox)'],
+    ['Alt (while dragging)', 'Temporarily bypass alignment snap'],
+    ['Shift (lines/shapes)', 'Lock 15° angle or square ratio'],
+    ['Double-tap shape', 'Add/edit centered text label'],
+    ['Delete / Backspace', 'Delete selected shape/item'],
+    ['+ / − / 0', 'Zoom in / out / fit width'],
+    ['?', 'Open this shortcuts cheatsheet']
+  ];
+  const modal = openModal({
+    title: 'Keyboard Shortcuts',
+    size: 'wide',
+    body: el('div', { class: 'shortcuts-grid' }, rows.map(([k, d]) => el('div', { class: 'shortcut-row' }, [
+      el('kbd', { class: 'kbd-pill', text: k }),
+      el('span', { text: d })
+    ]))),
+    footer: [el('button', { class: 'btn btn-primary', text: 'Close', onclick: () => modal.close() })]
+  });
+}
+
+export function openShapeLabelModal({ shape, onSave }) {
+  const input = el('textarea', {
+    class: 'input',
+    rows: '3',
+    placeholder: 'Type text to display inside this shape...',
+    style: { height: 'auto', padding: '10px 12px', resize: 'vertical' }
+  });
+  input.value = shape?.label || '';
+
+  const modal = openModal({
+    title: 'Shape Text Label',
+    size: 'narrow',
+    body: [
+      el('label', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Centered Label (supports multiple lines)' }),
+        input
+      ])
+    ],
+    footer: [
+      shape?.label ? el('button', {
+        class: 'btn btn-danger',
+        style: { marginRight: 'auto' },
+        text: 'Clear',
+        onclick: () => { modal.close(); onSave?.(''); }
+      }) : null,
+      el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Save Label',
+        onclick: () => { modal.close(); onSave?.(input.value.trim()); }
+      })
+    ]
+  });
+  setTimeout(() => input.focus(), 50);
+}
+
+export function openLinkModal({ notes = [], pages = [], currentNoteId = null, onSave }) {
+  let targetType = 'page'; // 'page' | 'note'
+  const labelInput = el('input', { class: 'input', type: 'text', placeholder: 'e.g. See Chapter 2 Summary' });
+  const pageSel = el('select', { class: 'input' }, pages.map((p, i) => el('option', {
+    value: String(i),
+    text: `Page ${i + 1}${p.bookmarked ? ' ★' : ''}${p.bookmarkLabel ? ` — ${p.bookmarkLabel}` : ''}`
+  })));
+  const noteSel = el('select', { class: 'input' }, notes.filter((n) => !n.trashed && n.id !== currentNoteId).map((n) => el('option', {
+    value: n.id,
+    text: n.title || 'Untitled Note'
+  })));
+
+  const pageWrap = el('label', { class: 'field' }, [el('span', { class: 'field-label', text: 'Target Page' }), pageSel]);
+  const noteWrap = el('label', { class: 'field hidden' }, [el('span', { class: 'field-label', text: 'Target Notebook' }), noteSel]);
+  const tabRow = el('div', { style: { display: 'flex', gap: '8px' } });
+  const renderTabs = () => {
+    tabRow.innerHTML = '';
+    for (const m of [{ id: 'page', label: 'Page in This Note' }, { id: 'note', label: 'Another Notebook' }]) {
+      tabRow.appendChild(el('button', {
+        class: `chip ${targetType === m.id ? 'active' : ''}`,
+        style: { flex: '1', justifyContent: 'center', height: '32px' },
+        text: m.label,
+        onclick: () => {
+          targetType = m.id;
+          pageWrap.classList.toggle('hidden', targetType !== 'page');
+          noteWrap.classList.toggle('hidden', targetType !== 'note');
+          renderTabs();
+        }
+      }));
+    }
+  };
+  renderTabs();
+
+  const modal = openModal({
+    title: 'Insert Internal Link',
+    size: 'narrow',
+    body: [
+      tabRow,
+      pageWrap,
+      noteWrap,
+      el('label', { class: 'field' }, [el('span', { class: 'field-label', text: 'Link Label (optional)' }), labelInput])
+    ],
+    footer: [
+      el('button', { class: 'btn btn-secondary', text: 'Cancel', onclick: () => modal.close() }),
+      el('button', {
+        class: 'btn btn-primary',
+        text: 'Insert Link',
+        onclick: () => {
+          if (targetType === 'note' && !noteSel.value) {
+            showToast('No other notebooks available to link yet', 'info');
+            return;
+          }
+          const pageIndex = parseInt(pageSel.value, 10) || 0;
+          const targetId = targetType === 'note' ? noteSel.value : null;
+          const autoLbl = targetType === 'page'
+            ? `Page ${pageIndex + 1}`
+            : (notes.find((n) => n.id === targetId)?.title || 'Open Note');
+          modal.close();
+          onSave?.({ label: labelInput.value.trim() || autoLbl, targetType, targetId, pageIndex });
+        }
+      })
+    ]
+  });
+}
+
+export function openSnapshotsModal({ snapshots = [], onRestore }) {
+  const listEl = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+  if (!snapshots.length) {
+    listEl.appendChild(el('div', {
+      style: { padding: '20px', textAlign: 'center', color: 'var(--text-3)', fontSize: '13px' },
+      text: 'No automatic snapshots yet. Snapshots are created automatically before clearing a page, deleting multiple pages, or importing documents.'
+    }));
+  } else {
+    for (const sn of [...snapshots].reverse()) {
+      listEl.appendChild(el('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          padding: '10px 12px',
+          borderRadius: '10px',
+          background: 'var(--bg-surface-2)',
+          border: '1px solid var(--border)'
+        }
+      }, [
+        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } }, [
+          el('span', { style: { fontWeight: '700', fontSize: '13px' }, text: sn.reason || 'Snapshot' }),
+          el('span', { style: { fontSize: '11.5px', color: 'var(--text-3)' }, text: `${new Date(sn.savedAt).toLocaleString()} · ${sn.pages?.length || 0} pg` })
+        ]),
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          text: 'Restore',
+          onclick: () => {
+            modal.close();
+            onRestore?.(sn);
+          }
+        })
+      ]));
+    }
+  }
+  const modal = openModal({
+    title: 'Version History (Snapshots)',
+    size: 'narrow',
+    body: listEl,
+    footer: [el('button', { class: 'btn btn-primary', text: 'Done', onclick: () => modal.close() })]
   });
 }
 

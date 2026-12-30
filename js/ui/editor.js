@@ -9,23 +9,31 @@ import {
   putPage,
   deletePage,
   putAsset,
-  createPageData
+  createPageData,
+  getPref,
+  setPref
 } from '../db.js';
 import { PageCanvasController } from '../canvas/pageEngine.js';
-import { generateThumbnailDataUrl, clearImageCache } from '../canvas/renderer.js';
+import { generateThumbnailDataUrl, clearImageCache, renderPageToCanvas } from '../canvas/renderer.js';
 import { FloatingToolbar } from './toolbar.js';
 import { AudioDrawer } from './audio.js';
+import { RulerOverlay } from './ruler.js';
 import { createColorWheel } from './colorWheel.js';
-import { rasterizePdfToPages } from '../pdf/pdfManager.js';
+import { importDocumentsToPages, openImportDocumentModal } from '../import/docImporter.js';
 import { openHandwritingToTextModal } from '../ocr/handwriting.js';
 import { openCoverDesignerModal } from './covers.js';
 import { syncManager } from '../sync/syncManager.js';
+import { LINE_ONLY_SHAPES } from '../canvas/shapes.js';
 import {
   openModal,
   openPopover,
   closePopover,
   openTemplateModal,
   openExportModal,
+  openShortcutsModal,
+  openShapeLabelModal,
+  openLinkModal,
+  openSnapshotsModal,
   confirmDialog
 } from './modals.js';
 
@@ -117,9 +125,12 @@ export class EditorView {
     this.controllers = [];
     this.toolbar?.destroy();
     this.audioDrawer?.destroy();
+    this.ruler?.destroy();
     clearImageCache();
     this.toolbar = null;
     this.audioDrawer = null;
+    this.ruler = null;
+    this.splitNoteId = null;
     this.activeSelectionCtrl = null;
     this.activeShapeCtrl = null;
     this.activeShape = null;
@@ -250,9 +261,31 @@ export class EditorView {
 
     this.audioToggleBtn = el('button', {
       class: 'icon-btn sm',
-      title: 'Audio memos',
+      title: 'Audio memos (syncs with ink while recording!)',
       onclick: () => this.audioDrawer?.toggle()
     }, icon('mic', 18));
+
+    this.rulerTopBtn = el('button', {
+      class: 'icon-btn sm',
+      title: 'Toggle Ruler / Protractor (G)',
+      onclick: () => this.toggleRuler()
+    }, icon('ruler', 18));
+
+    this.studyBtn = el('button', {
+      class: `icon-btn sm ${store.studyMode ? 'active' : ''}`,
+      title: 'Study Mode — tap reveal-tape strips anytime to peek at answers',
+      onclick: async () => {
+        await store.updatePref('studyMode', !store.studyMode);
+        this.studyBtn.classList.toggle('active', store.studyMode);
+        showToast(store.studyMode ? 'Study Mode ON — tap tape strips to reveal/hide' : 'Study Mode OFF', 'info', 1600);
+      }
+    }, icon('tape', 18));
+
+    this.splitBtn = el('button', {
+      class: 'icon-btn sm',
+      title: 'Split View — view another notebook or PDF side-by-side',
+      onclick: () => this.toggleSplitView()
+    }, icon('split', 18));
 
     const exportBtn = el('button', {
       class: 'icon-btn sm',
@@ -261,7 +294,7 @@ export class EditorView {
         await this.persistDirtyPages();
         openExportModal({ note: this.note, pages: this.pages, currentIndex: this.activeIndex });
       }
-    }, icon('download', 18));
+    }, icon('export', 18));
 
     const moreBtn = el('button', {
       class: 'icon-btn sm',
@@ -286,6 +319,9 @@ export class EditorView {
       el('div', { class: 'editor-topbar-right' }, [
         this.palmBtn,
         this.zoomGroup,
+        this.rulerTopBtn,
+        this.studyBtn,
+        this.splitBtn,
         this.audioToggleBtn,
         exportBtn,
         moreBtn
@@ -344,14 +380,63 @@ export class EditorView {
       }
     }, [icon('table', 14), 'Edit Table']);
 
+    this.lassoAudioBtn = el('button', {
+      class: 'hidden',
+      title: 'Play voice memo from the moment this ink was written',
+      onclick: () => {
+        const link = this.activeSelectionCtrl?.getSelectionAudioLink();
+        if (link) this.audioDrawer?.seekAndPlay(link.audioId, link.offsetMs);
+      }
+    }, [icon('play', 12), 'Audio']);
+
+    this.lassoGroupBtn = el('button', {
+      title: 'Group / Ungroup selected objects',
+      onclick: () => {
+        const ctrl = this.activeSelectionCtrl;
+        if (!ctrl) return;
+        if (ctrl.selectionHasGroup()) ctrl.ungroupSelection();
+        else ctrl.groupSelection();
+        this.lassoGroupBtn.lastChild.textContent = ctrl.selectionHasGroup() ? 'Ungroup' : 'Group';
+      }
+    }, [icon('group', 13), 'Group']);
+
+    const alignBtn = el('button', {
+      title: 'Align & distribute selected shapes/items',
+      onclick: (e) => {
+        const ctrl = this.activeSelectionCtrl;
+        if (!ctrl) return;
+        const row1 = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' } }, [
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Left', onclick: () => { ctrl.alignSelection('left'); closePopover(); } }),
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Center', onclick: () => { ctrl.alignSelection('center'); closePopover(); } }),
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Right', onclick: () => { ctrl.alignSelection('right'); closePopover(); } })
+        ]);
+        const row2 = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' } }, [
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Top', onclick: () => { ctrl.alignSelection('top'); closePopover(); } }),
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Middle', onclick: () => { ctrl.alignSelection('middle'); closePopover(); } }),
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Bottom', onclick: () => { ctrl.alignSelection('bottom'); closePopover(); } })
+        ]);
+        const row3 = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '5px' } }, [
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Distribute H', onclick: () => { ctrl.distributeSelection('h'); closePopover(); } }),
+          el('button', { class: 'chip', style: { justifyContent: 'center' }, text: 'Distribute V', onclick: () => { ctrl.distributeSelection('v'); closePopover(); } })
+        ]);
+        openPopover(e.currentTarget, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '7px', width: '220px' } }, [
+          el('span', { class: 'field-label', text: 'Align & Distribute' }),
+          row1, row2, row3
+        ]), { placement: 'top', align: 'center' });
+      }
+    }, [icon('alignLeft', 13), 'Align']);
+
     this.lassoBar = el('div', { class: 'lasso-bar hidden' }, [
       this.lassoEditShapeBtn,
       this.lassoEditTableBtn,
+      this.lassoAudioBtn,
+      alignBtn,
+      this.lassoGroupBtn,
       el('button', {
         title: 'Convert selected handwriting to text',
         onclick: () => this.convertHandwriting(true)
       }, [icon('sparkles', 14), 'To Text']),
-      el('button', { onclick: () => this.activeSelectionCtrl?.duplicateSelection() }, [icon('copy', 14), 'Duplicate']),
+      el('button', { onclick: () => this.activeSelectionCtrl?.duplicateSelection() }, [icon('copy', 14), 'Dup']),
       el('button', {
         onclick: (e) => {
           const ctrl = this.activeSelectionCtrl;
@@ -370,7 +455,7 @@ export class EditorView {
           ]), { placement: 'top', align: 'center' });
         }
       }, 'Color'),
-      el('button', { class: 'danger', onclick: () => this.activeSelectionCtrl?.deleteSelection() }, [icon('trash', 14), 'Delete'])
+      el('button', { class: 'danger', onclick: () => this.activeSelectionCtrl?.deleteSelection() }, [icon('trash', 14)])
     ]);
     this.stageEl.appendChild(this.lassoBar);
 
@@ -387,11 +472,122 @@ export class EditorView {
     ]);
     this.stageEl.appendChild(pageNav);
 
-    const body = el('div', { class: 'editor-body' }, [this.pageDrawerEl, this.stageEl]);
+    this.splitPaneEl = el('aside', { class: 'split-pane hidden' });
+    const body = el('div', { class: 'editor-body' }, [this.pageDrawerEl, this.stageEl, this.splitPaneEl]);
     this.mountEl.append(topbar, body);
   }
 
+  toggleRuler() {
+    if (!this.ruler) return;
+    const on = this.ruler.toggle();
+    this.rulerTopBtn?.classList.toggle('active', on);
+    this.toolbar?.render();
+    showToast(on ? 'Ruler ON — draw along either edge to snap straight (wheel/knob rotates)' : 'Ruler hidden', 'info', 1800);
+  }
+
+  async toggleSplitView(forceNoteId = null) {
+    if (!forceNoteId && !this.splitPaneEl.classList.contains('hidden')) {
+      this.splitPaneEl.classList.add('hidden');
+      this.splitPaneEl.innerHTML = '';
+      this.splitBtn?.classList.remove('active');
+      this.splitNoteId = null;
+      return;
+    }
+    const others = (store.notes || []).filter((n) => !n.trashed && n.id !== this.note?.id);
+    if (!others.length) {
+      showToast('Create another note first to use Split View', 'info');
+      return;
+    }
+    const targetId = forceNoteId || this.splitNoteId || others[0].id;
+    this.splitNoteId = targetId;
+    this.splitBtn?.classList.add('active');
+    this.splitPaneEl.classList.remove('hidden');
+    this.splitPaneEl.innerHTML = '';
+
+    const sel = el('select', {
+      class: 'select-pill',
+      style: { flex: '1', minWidth: '0', height: '30px' },
+      onchange: (e) => this.toggleSplitView(e.target.value)
+    }, others.map((n) => el('option', { value: n.id, text: n.title || 'Untitled Note', selected: n.id === targetId })));
+
+    const header = el('div', { class: 'split-pane-header' }, [
+      icon('split', 15),
+      sel,
+      el('button', { class: 'icon-btn sm', title: 'Close split view', onclick: () => this.toggleSplitView() }, icon('x', 16))
+    ]);
+
+    const scroller = el('div', { class: 'split-pane-scroll' }, [
+      el('div', { style: { padding: '20px', textAlign: 'center', color: 'var(--text-3)', fontSize: '12.5px' }, text: 'Loading reference note...' })
+    ]);
+    this.splitPaneEl.append(header, scroller);
+
+    const refNote = await getNote(targetId);
+    const refPages = refNote ? await getPagesForNote(targetId, refNote.pageOrder) : [];
+    scroller.innerHTML = '';
+    for (let i = 0; i < refPages.length; i++) {
+      const c = await renderPageToCanvas(refPages[i], 0.9, { includeBg: true });
+      c.className = 'split-page-canvas';
+      scroller.appendChild(el('div', { class: 'split-page-wrap' }, [
+        el('span', { class: 'split-page-num', text: `Page ${i + 1}` }),
+        c
+      ]));
+    }
+  }
+
+  async saveAutoSnapshot(reason = 'Before edit') {
+    if (!this.note) return;
+    try {
+      const key = `snaps_${this.note.id}`;
+      const existing = (await getPref(key, [])) || [];
+      existing.push({ id: uid('snap'), reason, savedAt: Date.now(), pages: deepClone(this.pages) });
+      while (existing.length > 5) existing.shift();
+      await setPref(key, existing);
+    } catch {
+      // Ignore quota issues silently
+    }
+  }
+
+  async openVersionHistory() {
+    if (!this.note) return;
+    const key = `snaps_${this.note.id}`;
+    const snaps = (await getPref(key, [])) || [];
+    openSnapshotsModal({
+      snapshots: snaps,
+      onRestore: async (sn) => {
+        const ok = await confirmDialog({
+          title: 'Restore Snapshot?',
+          message: `Replace current notebook pages with "${sn.reason}" from ${new Date(sn.savedAt).toLocaleString()}?`,
+          confirmLabel: 'Restore'
+        });
+        if (!ok) return;
+        await this.saveAutoSnapshot('Before restore');
+        await this.applyPageOpState(sn.pages || []);
+        showToast('Snapshot restored', 'success');
+      }
+    });
+  }
+
+  openInsertLinkDialog() {
+    openLinkModal({
+      notes: store.notes || [],
+      pages: this.pages,
+      currentNoteId: this.note?.id,
+      onSave: ({ label, targetType, targetId, pageIndex }) => {
+        this.currentCtrl?.mediaLayer.addLinkItem({ label, targetType, targetId, pageIndex });
+        this.currentCtrl?.syncTouchAction();
+        showToast('Link inserted — tap pill to jump', 'success', 1600);
+      }
+    });
+  }
+
   initChrome() {
+    this.ruler = new RulerOverlay(this.stageEl, {
+      onClose: () => {
+        this.rulerTopBtn?.classList.remove('active');
+        this.toolbar?.render();
+      }
+    });
+
     this.toolbar = new FloatingToolbar(this.stageEl, {
       onInsertImage: () => this.promptInsertImage(),
       onInsertSticker: (svg, w, h) => {
@@ -407,7 +603,20 @@ export class EditorView {
         this.currentCtrl?.syncTouchAction();
         showToast('Table inserted — drag Move / resize edges, or tap outside to write on it', 'info', 2500);
       },
+      onInsertLink: () => this.openInsertLinkDialog(),
       onToggleAudio: () => this.audioDrawer?.toggle(),
+      onToggleRuler: () => this.toggleRuler(),
+      isRulerActive: () => !!this.ruler?.visible,
+      onTapeBulkAction: (act) => {
+        const ctrl = this.currentCtrl;
+        if (!ctrl?.page?.tapes?.length) { showToast('No study tape on this page', 'info', 1400); return; }
+        this.pushSnapshot(ctrl.page);
+        if (act === 'reveal') ctrl.page.tapes.forEach((tp) => { tp.revealed = true; });
+        else if (act === 'hide') ctrl.page.tapes.forEach((tp) => { tp.revealed = false; });
+        else if (act === 'clear') ctrl.page.tapes = [];
+        ctrl.redrawInk();
+        this.markDirty(ctrl.page);
+      },
       onToolChange: () => {
         for (const c of this.controllers) {
           c.clearSelection();
@@ -474,7 +683,39 @@ export class EditorView {
       onSelectionChange: (rect, ctrl) => this.updateLassoBar(rect, ctrl),
       onShapeSelectionChange: (rect, shape, ctrl) => this.updateShapeBar(rect, shape, ctrl),
       onDuplicatePage: (i) => this.duplicatePage(i),
-      onDeletePage: (i) => this.removePage(i)
+      onDeletePage: (i) => this.removePage(i),
+      onEditShapeLabel: (shape, c) => {
+        openShapeLabelModal({
+          shape,
+          onSave: (label) => {
+            this.pushSnapshot(c.page);
+            shape.label = label;
+            c.redrawInk();
+            this.markDirty(c.page);
+          }
+        });
+      },
+      onColorPicked: (hex) => {
+        const t = store.tool;
+        if (t.activeTool === 'eyedropper') {
+          t.pen.color = hex;
+          t.shape.color = hex;
+          t.activeTool = 'pen';
+        }
+        store.saveTool();
+        this.toolbar?.render();
+        showToast(`Picked color ${hex}`, 'success', 1400);
+      },
+      onOpenLink: async (item) => {
+        if (item.targetType === 'page') {
+          this.scrollToPage(clamp(item.pageIndex || 0, 0, this.pages.length - 1));
+        } else if (item.targetType === 'note' && item.targetId) {
+          await this.persistDirtyPages();
+          await this.open(item.targetId);
+        }
+      },
+      getRecordingInfo: () => this.audioDrawer?.getRecordingInfo() || null,
+      getRuler: () => this.ruler
     });
   }
 
@@ -492,16 +733,46 @@ export class EditorView {
       pageId: page.id,
       strokes: deepClone(page.strokes || []),
       shapes: deepClone(page.shapes || []),
-      items: deepClone(page.items || [])
+      items: deepClone(page.items || []),
+      tapes: deepClone(page.tapes || [])
     });
     if (this.history.length > MAX_HISTORY) this.history.shift();
     this.redoStack = [];
     this.emitHistory();
   }
 
+  pushPageOp(label, beforePages) {
+    this.history.push({ kind: 'pageOp', label, pages: deepClone(beforePages) });
+    if (this.history.length > MAX_HISTORY) this.history.shift();
+    this.redoStack = [];
+    this.emitHistory();
+  }
+
+  async applyPageOpState(savedPages) {
+    const prevIds = new Set(this.pages.map((p) => p.id));
+    const nextIds = new Set(savedPages.map((p) => p.id));
+    for (const id of prevIds) {
+      if (!nextIds.has(id)) await deletePage(id);
+    }
+    this.pages = deepClone(savedPages);
+    for (const p of this.pages) await putPage(p);
+    this.activeIndex = Math.min(this.activeIndex, Math.max(0, this.pages.length - 1));
+    await this.persistNoteMeta();
+    await this.rebuildPages();
+    this.generateAllThumbs();
+    syncManager.schedulePush();
+  }
+
   undo() {
     if (!this.history.length) return false;
     const prev = this.history.pop();
+    if (prev.kind === 'pageOp') {
+      this.redoStack.push({ kind: 'pageOp', label: prev.label, pages: deepClone(this.pages) });
+      this.applyPageOpState(prev.pages);
+      this.emitHistory();
+      showToast(`Undid ${prev.label}`, 'info', 1200);
+      return true;
+    }
     const ctrl = this.controllers.find((c) => c.page.id === prev.pageId);
     if (!ctrl) return false;
 
@@ -520,11 +791,13 @@ export class EditorView {
       pageId: ctrl.page.id,
       strokes: deepClone(ctrl.page.strokes || []),
       shapes: deepClone(ctrl.page.shapes || []),
-      items: deepClone(ctrl.page.items || [])
+      items: deepClone(ctrl.page.items || []),
+      tapes: deepClone(ctrl.page.tapes || [])
     });
     ctrl.page.strokes = prev.strokes;
     ctrl.page.shapes = prev.shapes;
     ctrl.page.items = prev.items;
+    ctrl.page.tapes = prev.tapes || [];
     ctrl.clearSelection();
     ctrl.clearShapeSelection();
     ctrl.redrawInk();
@@ -537,6 +810,13 @@ export class EditorView {
   redo() {
     if (!this.redoStack.length) return false;
     const next = this.redoStack.pop();
+    if (next.kind === 'pageOp') {
+      this.history.push({ kind: 'pageOp', label: next.label, pages: deepClone(this.pages) });
+      this.applyPageOpState(next.pages);
+      this.emitHistory();
+      showToast(`Redid ${next.label}`, 'info', 1200);
+      return true;
+    }
     const ctrl = this.controllers.find((c) => c.page.id === next.pageId);
     if (!ctrl) return false;
 
@@ -554,11 +834,13 @@ export class EditorView {
       pageId: ctrl.page.id,
       strokes: deepClone(ctrl.page.strokes || []),
       shapes: deepClone(ctrl.page.shapes || []),
-      items: deepClone(ctrl.page.items || [])
+      items: deepClone(ctrl.page.items || []),
+      tapes: deepClone(ctrl.page.tapes || [])
     });
     ctrl.page.strokes = next.strokes;
     ctrl.page.shapes = next.shapes;
     ctrl.page.items = next.items;
+    ctrl.page.tapes = next.tapes || [];
     ctrl.clearSelection();
     ctrl.clearShapeSelection();
     ctrl.redrawInk();
@@ -608,6 +890,12 @@ export class EditorView {
     }
     if (this.lassoEditTableBtn) {
       this.lassoEditTableBtn.classList.toggle('hidden', !hasTables);
+    }
+    if (this.lassoAudioBtn) {
+      this.lassoAudioBtn.classList.toggle('hidden', !ctrl?.getSelectionAudioLink?.());
+    }
+    if (this.lassoGroupBtn && this.lassoGroupBtn.lastChild) {
+      this.lassoGroupBtn.lastChild.textContent = ctrl?.selectionHasGroup?.() ? 'Ungroup' : 'Group';
     }
     const sr = this.stageEl.getBoundingClientRect();
     const left = Math.max(150, Math.min(sr.width - 150, rect.clientCenterX - sr.left));
@@ -745,17 +1033,80 @@ export class EditorView {
       onclick: () => mutate(() => { shape.zOrder = isFront ? 'back' : 'front'; })
     }, [icon('layers', 13), isFront ? 'Front' : 'Behind Ink']);
 
+    const moveGrip = el('div', {
+      class: 'shape-bar-move',
+      title: 'Drag to move this shape smoothly anywhere (even huge containers)',
+      onpointerdown: (e) => ctrl.startExternalShapeMove(e, shape)
+    }, [icon('grip', 12), 'Move']);
+
+    const shapeMode = store.tool.shape.mode || 'draw';
+    const modeBtn = el('button', {
+      class: shapeMode === 'select' ? 'active' : '',
+      title: shapeMode === 'select'
+        ? 'Select Mode: drag any shape directly. Click to switch back to Draw Mode.'
+        : 'Draw Mode: move selected shape freely; tap outside to deselect & draw next shape anywhere.',
+      text: shapeMode === 'select' ? 'Select' : 'Draw',
+      onclick: () => {
+        store.tool.shape.mode = shapeMode === 'select' ? 'draw' : 'select';
+        store.saveTool();
+        showToast(
+          store.tool.shape.mode === 'select'
+            ? 'Shape Select mode — drag any shape to move it'
+            : 'Shape Draw mode — drag inside any shape to draw nested shapes',
+          'info',
+          1800
+        );
+        this.updateShapeBar(rect, shape, ctrl);
+      }
+    });
+
+    const snapBtn = el('button', {
+      class: store.snapAlignment ? 'active' : '',
+      title: 'Toggle smart alignment guides (or hold Alt while dragging to bypass)',
+      text: 'Snap',
+      onclick: async () => {
+        await store.updatePref('snapAlignment', !store.snapAlignment);
+        if (!store.snapAlignment) {
+          ctrl.snapGuides = [];
+          ctrl.redrawOverlay();
+        }
+        this.updateShapeBar(rect, shape, ctrl);
+      }
+    });
+
+    const labelBtn = !LINE_ONLY_SHAPES.has(shape.shape) ? el('button', {
+      title: 'Add or edit centered text label (or double-tap shape)',
+      text: shape.label ? 'Edit Text' : 'Text',
+      onclick: () => {
+        openShapeLabelModal({
+          shape,
+          onSave: (label) => {
+            this.pushSnapshot(ctrl.page);
+            shape.label = label;
+            ctrl.redrawInk();
+            this.markDirty(ctrl.page);
+            this.updateShapeBar(rect, shape, ctrl);
+          }
+        });
+      }
+    }) : null;
+
     this.shapeBar.append(
+      moveGrip,
+      labelBtn,
       strokeBtn,
       fillBtn,
       styleBtn,
       layerBtn,
+      snapBtn,
+      modeBtn,
       el('button', { title: 'Duplicate shape', onclick: () => ctrl.duplicateSelectedShape() }, icon('copy', 14)),
       el('button', { class: 'danger', title: 'Delete shape', onclick: () => ctrl.deleteSelectedShape() }, icon('trash', 14))
     );
 
     const sr = this.stageEl.getBoundingClientRect();
-    const left = Math.max(190, Math.min(sr.width - 190, rect.clientCenterX - sr.left));
+    const halfW = Math.min(240, Math.max(190, this.shapeBar.offsetWidth * 0.5 || 220));
+    const left = Math.max(halfW + 8, Math.min(sr.width - halfW - 8, rect.clientCenterX - sr.left));
     const top = Math.max(54, rect.clientTop - sr.top - 42);
     this.shapeBar.style.left = `${left}px`;
     this.shapeBar.style.top = `${top}px`;
@@ -792,14 +1143,23 @@ export class EditorView {
     if (!this.note) return;
     const textSnippets = [];
     for (const p of this.pages) {
+      if (p.bookmarkLabel) textSnippets.push(p.bookmarkLabel);
+      for (const sh of p.shapes || []) {
+        if (sh.label) textSnippets.push(sh.label);
+      }
       for (const it of p.items || []) {
         if (it.type === 'text' && it.text) textSnippets.push(it.text);
+        else if (it.type === 'link' && it.label) textSnippets.push(it.label);
+        else if (it.type === 'table' && Array.isArray(it.cells)) {
+          for (const row of it.cells) for (const cell of row || []) if (cell) textSnippets.push(cell);
+        }
       }
     }
+    if (this.note.ocrText) textSnippets.push(this.note.ocrText);
     this.note.updatedAt = Date.now();
     this.note.pageOrder = this.pages.map((p) => p.id);
     this.note.hasPdf = this.pages.some((p) => !!p.pdfBgId);
-    this.note.searchText = `${this.note.title} ${(this.note.tags || []).join(' ')} ${textSnippets.join(' ')}`.toLowerCase().slice(0, 4000);
+    this.note.searchText = `${this.note.title} ${(this.note.tags || []).join(' ')} ${textSnippets.join(' ')}`.toLowerCase().slice(0, 8000);
     await putNote(this.note);
   }
 
@@ -879,21 +1239,30 @@ export class EditorView {
       );
     } else {
       this.pageDrawerHeaderEl.append(
-        el('span', { text: 'Pages' }),
+        el('span', { text: this.bookmarksOnly ? 'Bookmarks' : 'Pages' }),
         el('div', { style: { display: 'flex', alignItems: 'center', gap: '2px' } }, [
+          el('button', {
+            class: `icon-btn sm ${this.bookmarksOnly ? 'active' : ''}`,
+            style: { width: '26px', height: '26px' },
+            title: 'Filter bookmarked pages',
+            onclick: () => {
+              this.bookmarksOnly = !this.bookmarksOnly;
+              this.renderPageDrawer();
+            }
+          }, icon(this.bookmarksOnly ? 'starFill' : 'bookmark', 14)),
           this.pages.length > 1 ? el('button', {
             class: 'btn btn-ghost btn-sm',
-            style: { height: '26px', padding: '0 7px', fontSize: '11.5px' },
+            style: { height: '26px', padding: '0 6px', fontSize: '11px' },
             title: 'Select multiple pages to delete',
             text: 'Select',
             onclick: () => this.togglePageSelectMode(true)
           }) : null,
           el('button', {
             class: 'icon-btn sm',
-            style: { width: '28px', height: '28px' },
+            style: { width: '26px', height: '26px' },
             title: 'Add page',
             onclick: () => this.addPageAfterIndex(this.activeIndex)
-          }, icon('pageAdd', 16))
+          }, icon('pageAdd', 15))
         ])
       );
 
@@ -910,12 +1279,21 @@ export class EditorView {
   renderPageDrawer() {
     this.renderPageDrawerChrome();
     this.pageListEl.innerHTML = '';
-    this.pages.forEach((p, idx) => {
+    const entries = this.pages.map((p, idx) => ({ p, idx })).filter(({ p }) => !this.bookmarksOnly || !!p.bookmarked);
+    if (!entries.length && this.bookmarksOnly) {
+      this.pageListEl.appendChild(el('div', {
+        style: { padding: '18px 10px', textAlign: 'center', fontSize: '12px', color: 'var(--text-3)' },
+        text: 'No bookmarked pages yet. Hover a page and tap ★ to bookmark.'
+      }));
+      return;
+    }
+    entries.forEach(({ p, idx }) => {
       const thumbSrc = this.pageThumbs.get(p.id) || '';
       const ratio = `${p.width || 900} / ${p.height || 1200}`;
       const isChecked = this.selectedPageIds.has(p.id);
       const item = el('div', {
-        class: `page-thumb-item ${idx === this.activeIndex && !this.selectMode ? 'active' : ''} ${this.selectMode && isChecked ? 'multi-selected' : ''}`,
+        class: `page-thumb-item ${idx === this.activeIndex && !this.selectMode ? 'active' : ''} ${this.selectMode && isChecked ? 'multi-selected' : ''} ${p.bookmarked ? 'bookmarked' : ''}`,
+        draggable: !this.selectMode && !this.bookmarksOnly && this.pages.length > 1,
         onclick: () => {
           if (this.selectMode) {
             if (isChecked) this.selectedPageIds.delete(p.id);
@@ -933,7 +1311,19 @@ export class EditorView {
         }, [
           el('img', { 'data-thumb-id': p.id, src: thumbSrc, alt: `Page ${idx + 1}` })
         ]),
+        p.bookmarked ? el('span', { class: 'page-thumb-star', title: 'Bookmarked page' }, icon('starFill', 12)) : null,
         !this.selectMode ? el('div', { class: 'page-thumb-actions' }, [
+          el('button', {
+            class: `page-thumb-act-btn ${p.bookmarked ? 'active-star' : ''}`,
+            title: p.bookmarked ? 'Remove bookmark' : 'Bookmark page',
+            onclick: async (e) => {
+              e.stopPropagation();
+              p.bookmarked = !p.bookmarked;
+              await putPage(p);
+              this.markDirty(p);
+              this.renderPageDrawer();
+            }
+          }, icon(p.bookmarked ? 'starFill' : 'bookmark', 12)),
           el('button', {
             class: 'page-thumb-act-btn',
             title: 'Duplicate page',
@@ -947,6 +1337,47 @@ export class EditorView {
         ]) : null,
         el('span', { class: 'page-thumb-num', text: `${idx + 1}` })
       ]);
+
+      // Drag-and-drop page reordering
+      if (!this.selectMode && !this.bookmarksOnly && this.pages.length > 1) {
+        item.addEventListener('dragstart', (e) => {
+          this._dragPageIdx = idx;
+          item.classList.add('dragging');
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(idx));
+        });
+        item.addEventListener('dragend', () => {
+          this._dragPageIdx = null;
+          item.classList.remove('dragging');
+          this.pageListEl.querySelectorAll('.drag-over').forEach((n) => n.classList.remove('drag-over'));
+        });
+        item.addEventListener('dragover', (e) => {
+          if (this._dragPageIdx === null || this._dragPageIdx === idx) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          item.classList.add('drag-over');
+        });
+        item.addEventListener('dragleave', () => item.classList.remove('drag-over'));
+        item.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          item.classList.remove('drag-over');
+          const from = this._dragPageIdx;
+          this._dragPageIdx = null;
+          if (from === null || from === idx) return;
+          this.pushPageOp('reorder pages', this.pages);
+          const [movedP] = this.pages.splice(from, 1);
+          const [movedC] = this.controllers.splice(from, 1);
+          this.pages.splice(idx, 0, movedP);
+          this.controllers.splice(idx, 0, movedC);
+          for (const c of this.controllers) this.docColumnEl.appendChild(c.slotEl);
+          this.activeIndex = idx;
+          await this.persistNoteMeta();
+          syncManager.schedulePush();
+          this.updatePageLabels();
+          this.renderPageDrawer();
+          showToast(`Moved page to position ${idx + 1}`, 'info', 1200);
+        });
+      }
       this.pageListEl.appendChild(item);
     });
   }
@@ -965,6 +1396,8 @@ export class EditorView {
       danger: true
     });
     if (!ok) return;
+    await this.saveAutoSnapshot(`Before deleting ${count} page(s)`);
+    this.pushPageOp(`delete ${count} page(s)`, this.pages);
 
     const toRemoveIds = new Set(this.selectedPageIds);
     const nextPages = [];
@@ -1002,6 +1435,7 @@ export class EditorView {
     const templateOptions = tplOpts?.templateOptions || refPage?.templateOptions || null;
     const newPage = createPageData(this.note.id, { template, paperColor, orientation, templateOptions });
     const insertAt = Math.max(0, Math.min(this.pages.length, afterIdx + 1));
+    this.pushPageOp('add page', this.pages);
 
     this.pages.splice(insertAt, 0, newPage);
     await putPage(newPage);
@@ -1062,6 +1496,7 @@ export class EditorView {
       danger: true
     });
     if (!ok) return;
+    this.pushPageOp(`delete page ${idx + 1}`, this.pages);
     const [removed] = this.pages.splice(idx, 1);
     const [ctrl] = this.controllers.splice(idx, 1);
     ctrl?.destroy();
@@ -1100,33 +1535,41 @@ export class EditorView {
     showToast('Image inserted', 'success', 1200);
   }
 
-  promptAppendPdf() {
-    const inp = document.getElementById('file-pdf-input');
-    inp.value = '';
-    inp.onchange = async () => {
-      const file = inp.files?.[0];
-      if (!file) return;
-      const busy = showBusy('Importing PDF pages...');
-      try {
-        const pairs = await rasterizePdfToPages(file, this.note.id, (i, total) => busy.update(`Adding PDF page ${i} of ${total}...`));
-        const insertAt = this.activeIndex + 1;
-        for (let k = 0; k < pairs.length; k++) {
-          await putAsset(pairs[k].asset);
-          await putPage(pairs[k].page);
-          this.pages.splice(insertAt + k, 0, pairs[k].page);
+  promptAppendDocument() {
+    openImportDocumentModal({
+      title: 'Insert Document Pages Below',
+      subtitle: 'Import PDF, Word (.docx), Text/Markdown, CSV/TSV, HTML, or Images directly after this page.',
+      includeBackup: false,
+      onFiles: async (files) => {
+        const busy = showBusy('Importing document pages...');
+        try {
+          const { results, hasPdf } = await importDocumentsToPages(files, this.note.id, (msg) => busy.update(msg));
+          if (!results.length) {
+            showToast('No pages were created from the selected file(s)', 'info');
+            return;
+          }
+          await this.saveAutoSnapshot('Before document import');
+          this.pushPageOp('import document pages', this.pages);
+          const insertAt = this.activeIndex + 1;
+          for (let k = 0; k < results.length; k++) {
+            if (results[k].asset) await putAsset(results[k].asset);
+            await putPage(results[k].page);
+            this.pages.splice(insertAt + k, 0, results[k].page);
+          }
+          if (hasPdf) this.note.hasPdf = true;
+          await this.persistNoteMeta();
+          syncManager.schedulePush();
+          await this.rebuildPages();
+          this.generateAllThumbs();
+          this.scrollToPage(insertAt);
+          showToast(`Inserted ${results.length} page${results.length === 1 ? '' : 's'} below`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Could not import document', 'error', 5000);
+        } finally {
+          busy.close();
         }
-        await this.persistNoteMeta();
-        await this.rebuildPages();
-        this.generateAllThumbs();
-        this.scrollToPage(insertAt);
-        showToast(`Inserted ${pairs.length} PDF page${pairs.length === 1 ? '' : 's'}`, 'success');
-      } catch (err) {
-        showToast(err.message || 'Could not import PDF', 'error', 4500);
-      } finally {
-        busy.close();
       }
-    };
-    inp.click();
+    });
   }
 
   convertHandwriting(selectedOnly = false) {
@@ -1141,6 +1584,10 @@ export class EditorView {
     openHandwritingToTextModal({
       strokes,
       onInsertText: (text, bounds) => {
+        if (text) {
+          this.note.ocrText = `${this.note.ocrText || ''} ${text}`.trim().slice(-4000);
+          this.markDirty(page);
+        }
         ctrl.mediaLayer.addTextBox(
           Math.max(24, Math.round(bounds.x)),
           Math.max(24, Math.round(bounds.y + bounds.h + 18)),
@@ -1149,6 +1596,9 @@ export class EditorView {
         ctrl.syncTouchAction();
       },
       onReplaceStrokes: (text, bounds, strokeIds) => {
+        if (text) {
+          this.note.ocrText = `${this.note.ocrText || ''} ${text}`.trim().slice(-4000);
+        }
         this.pushSnapshot(page);
         page.strokes = page.strokes.filter((s) => !strokeIds.has(s.id));
         ctrl.clearSelection();
@@ -1309,8 +1759,32 @@ export class EditorView {
       }, [icon('tag', 16), 'Folder & Tags']),
       el('button', {
         class: 'menu-item',
-        onclick: () => { closePopover(); this.promptAppendPdf(); }
-      }, [icon('pdf', 16), 'Insert PDF Pages Below']),
+        onclick: () => { closePopover(); this.openInsertLinkDialog(); }
+      }, [icon('link', 16), 'Insert Page / Note Link']),
+      el('button', {
+        class: 'menu-item',
+        onclick: async () => {
+          closePopover();
+          if (!page) return;
+          page.bookmarked = !page.bookmarked;
+          await putPage(page);
+          this.markDirty(page);
+          this.renderPageDrawer();
+          showToast(page.bookmarked ? `Bookmarked page ${this.activeIndex + 1}` : 'Bookmark removed', 'info', 1300);
+        }
+      }, [icon(page?.bookmarked ? 'starFill' : 'bookmark', 16), page?.bookmarked ? 'Remove Page Bookmark' : 'Bookmark This Page']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => { closePopover(); this.promptAppendDocument(); }
+      }, [icon('import', 16), 'Import Document Pages Below']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => { closePopover(); this.openVersionHistory(); }
+      }, [icon('history', 16), 'Version History (Snapshots)']),
+      el('button', {
+        class: 'menu-item',
+        onclick: () => { closePopover(); openShortcutsModal(); }
+      }, [icon('keyboard', 16), 'Keyboard Shortcuts (?)']),
       el('div', { class: 'menu-sep' }),
       el('button', {
         class: 'menu-item',
@@ -1319,7 +1793,7 @@ export class EditorView {
           await this.persistDirtyPages();
           openExportModal({ note: this.note, pages: this.pages, currentIndex: this.activeIndex });
         }
-      }, [icon('download', 16), 'Export...']),
+      }, [icon('export', 16), 'Export...']),
       el('div', { class: 'menu-sep' }),
       el('button', {
         class: 'menu-item danger',
@@ -1332,10 +1806,12 @@ export class EditorView {
             danger: true
           });
           if (!ok) return;
+          await this.saveAutoSnapshot(`Before clearing page ${this.activeIndex + 1}`);
           this.pushSnapshot(page);
           page.strokes = [];
           page.shapes = [];
           page.items = [];
+          page.tapes = [];
           ctrl.redrawInk();
           ctrl.mediaLayer.render();
           this.markDirty(page);
@@ -1510,10 +1986,13 @@ export class EditorView {
         this.fitToWidth();
       } else if (e.key.toLowerCase() === 'p') this.toolbar?.setTool('pen');
       else if (e.key.toLowerCase() === 'h') this.toolbar?.setTool('highlighter');
+      else if (e.key.toLowerCase() === 's') this.toolbar?.setTool('tape');
       else if (e.key.toLowerCase() === 'e') this.toolbar?.setTool('eraser');
       else if (e.key.toLowerCase() === 'l') this.toolbar?.setTool('lasso');
       else if (e.key.toLowerCase() === 't') this.toolbar?.setTool('text');
       else if (e.key.toLowerCase() === 'r') this.toolbar?.setTool('laser');
+      else if (e.key.toLowerCase() === 'g') this.toggleRuler();
+      else if (e.key === '?') openShortcutsModal();
     };
 
     this._onPaste = async (e) => {

@@ -7,7 +7,8 @@ import {
   putAsset,
   putFolder,
   putNote,
-  putPage
+  putPage,
+  setPref
 } from '../db.js';
 import { renderPageToCanvas } from '../canvas/renderer.js';
 import { buildPdfFromJpegs } from './pdfWriter.js';
@@ -237,6 +238,7 @@ export async function exportFullBackup() {
     const stamp = new Date().toISOString().slice(0, 10);
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     downloadBlob(blob, `SidNotes-Backup-${stamp}.json`);
+    await setPref('lastBackupAt', Date.now());
     showToast(`Backed up ${raw.notes.length} notes`, 'success');
   } catch (err) {
     showToast('Backup failed: ' + err.message, 'error');

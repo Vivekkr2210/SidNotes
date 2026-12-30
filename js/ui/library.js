@@ -16,7 +16,7 @@ import {
   createPageData
 } from '../db.js';
 import { generateThumbnailDataUrl } from '../canvas/renderer.js';
-import { importPdfAsNewNote } from '../pdf/pdfManager.js';
+import { importDocumentsAsNewNote, openImportDocumentModal } from '../import/docImporter.js';
 import { exportSingleNoteBackup, importBackupFile } from '../export/exporter.js';
 import {
   confirmDialog,
@@ -26,7 +26,8 @@ import {
   openPopover,
   closePopover,
   openSettingsModal,
-  openExportModal
+  openExportModal,
+  openShortcutsModal
 } from './modals.js';
 import { renderCoverElement, openCoverDesignerModal } from './covers.js';
 import { syncManager, openSyncAndAppsModal } from '../sync/syncManager.js';
@@ -134,9 +135,19 @@ export class LibraryView {
         this.syncPill,
         el('button', {
           class: 'btn btn-secondary btn-sm',
-          title: 'Import PDF to annotate',
-          onclick: () => this.promptImportPdf()
-        }, [icon('pdf', 16), el('span', { text: 'Import PDF' })]),
+          title: 'Quick Capture note into Inbox (Ctrl+N)',
+          onclick: () => this.quickCaptureNote()
+        }, [icon('bolt', 15), el('span', { text: 'Quick Note' })]),
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          title: 'Import PDF, Word (.docx), Text, Markdown, CSV, HTML, Images, or Backup',
+          onclick: () => this.promptImportDocument()
+        }, [icon('import', 16), el('span', { text: 'Import' })]),
+        el('button', {
+          class: 'icon-btn',
+          title: 'Keyboard shortcuts (?)',
+          onclick: () => openShortcutsModal()
+        }, icon('keyboard', 18)),
         this.themeBtn,
         el('button', {
           class: 'icon-btn',
@@ -157,9 +168,9 @@ export class LibraryView {
     const fabGroup = el('div', { class: 'lib-fab-group' }, [
       el('button', {
         class: 'fab-secondary',
-        title: 'Import PDF',
-        onclick: () => this.promptImportPdf()
-      }, icon('pdf', 20)),
+        title: 'Import document (PDF, DOCX, TXT, MD, CSV, HTML, Images)',
+        onclick: () => this.promptImportDocument()
+      }, icon('import', 20)),
       el('button', {
         class: 'fab-primary',
         onclick: () => this.promptNewNote()
@@ -167,6 +178,91 @@ export class LibraryView {
     ]);
 
     this.mountEl.append(this.backdropEl, this.sidebarEl, main, fabGroup);
+    this.bindDropImport();
+    this.bindLibraryShortcuts();
+  }
+
+  bindLibraryShortcuts() {
+    if (this._kbBound) return;
+    this._kbBound = true;
+    window.addEventListener('keydown', (e) => {
+      if (store.currentNoteId) return; // handled by Editor
+      const inEditable = e.target.closest('input, textarea, [contenteditable="true"]');
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        this.quickCaptureNote();
+      } else if (!inEditable && e.key === '?') {
+        openShortcutsModal();
+      }
+    });
+  }
+
+  async quickCaptureNote() {
+    let inbox = store.folders.find((f) => (f.name || '').toLowerCase() === 'inbox');
+    if (!inbox) {
+      inbox = { id: uid('fld'), name: 'Inbox', color: '#3B6EF5', order: 0, createdAt: Date.now() };
+      await putFolder(inbox);
+      store.folders.unshift(inbox);
+    }
+    const preset = store.defaultNotePreset || { template: 'lined', paperColor: '#FFFFFF', orientation: 'portrait' };
+    const noteId = uid('note');
+    const page = createPageData(noteId, {
+      template: preset.template || 'lined',
+      paperColor: preset.paperColor || '#FFFFFF',
+      orientation: preset.orientation || 'portrait'
+    });
+    const thumb = await generateThumbnailDataUrl(page);
+    const now = Date.now();
+    const title = `Quick Note ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    const note = {
+      id: noteId,
+      title,
+      folderId: inbox.id,
+      mode: 'pages',
+      defaultOrientation: preset.orientation || 'portrait',
+      tags: ['quick'],
+      pinned: false,
+      trashed: false,
+      trashedAt: null,
+      hasPdf: false,
+      audioCount: 0,
+      pageOrder: [page.id],
+      thumbnail: thumb,
+      defaultTemplate: preset.template || 'lined',
+      defaultPaperColor: preset.paperColor || '#FFFFFF',
+      createdAt: now,
+      updatedAt: now,
+      searchText: `${title.toLowerCase()} quick inbox`
+    };
+    await putNote(note);
+    await putPage(page);
+    syncManager.schedulePush();
+    await this.refresh();
+    this.onOpenNote(noteId);
+    showToast('Quick note created in Inbox', 'success', 1400);
+  }
+
+  bindDropImport() {
+    if (this._dropBound) return;
+    this._dropBound = true;
+    this.mountEl.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      this.mountEl.classList.add('drag-import-over');
+    });
+    this.mountEl.addEventListener('dragleave', (e) => {
+      if (e.target === this.mountEl || !this.mountEl.contains(e.relatedTarget)) {
+        this.mountEl.classList.remove('drag-import-over');
+      }
+    });
+    this.mountEl.addEventListener('drop', async (e) => {
+      this.mountEl.classList.remove('drag-import-over');
+      const files = e.dataTransfer?.files ? [...e.dataTransfer.files] : [];
+      if (!files.length) return;
+      e.preventDefault();
+      await this.handleImportedFiles(files);
+    });
   }
 
   updateThemeIcon() {
@@ -354,7 +450,8 @@ export class LibraryView {
     const q = store.searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter((n) => {
-        const hay = `${n.title || ''} ${(n.tags || []).join(' ')} ${n.searchText || ''}`.toLowerCase();
+        const fldName = store.folders.find((f) => f.id === n.folderId)?.name || '';
+        const hay = `${n.title || ''} ${fldName} ${(n.tags || []).join(' ')} ${n.ocrText || ''} ${n.searchText || ''}`.toLowerCase();
         return hay.includes(q);
       });
     }
@@ -432,6 +529,24 @@ export class LibraryView {
     ]);
     this.contentEl.appendChild(headerRow);
 
+    // Subtle non-intrusive backup reminder when user has 3+ notes and no backup in 14+ days
+    const backupOverdue = store.notes.filter((n) => !n.trashed).length >= 3 && (!store.lastBackupAt || Date.now() - store.lastBackupAt > 14 * 86400000);
+    if (backupOverdue && store.activeFilter.type !== 'trash') {
+      this.contentEl.appendChild(el('div', { class: 'backup-reminder-bar' }, [
+        el('span', { text: store.lastBackupAt ? 'It has been over 2 weeks since your last backup.' : 'Tip: Export a full backup to protect all your offline notes.' }),
+        el('button', {
+          class: 'btn btn-secondary btn-sm',
+          text: 'Backup Now',
+          onclick: () => openSettingsModal({
+            onBackupImported: async (file) => {
+              await importBackupFile(file);
+              await this.refresh();
+            }
+          })
+        })
+      ]));
+    }
+
     // Always-visible Folder Strip for effortless note organization on tablet & PC
     if (store.activeFilter.type !== 'trash') {
       const activeNotes = store.notes.filter((n) => !n.trashed);
@@ -498,7 +613,7 @@ export class LibraryView {
         }),
         store.activeFilter.type !== 'trash' && !store.searchQuery ? el('div', { style: { display: 'flex', gap: '10px', marginTop: '6px' } }, [
           el('button', { class: 'btn btn-primary', onclick: () => this.promptNewNote() }, [icon('plus', 17), 'New Notebook']),
-          el('button', { class: 'btn btn-secondary', onclick: () => this.promptImportPdf() }, [icon('pdf', 17), 'Import PDF'])
+          el('button', { class: 'btn btn-secondary', onclick: () => this.promptImportDocument() }, [icon('import', 17), 'Import Document'])
         ]) : null
       ]));
       return;
@@ -684,7 +799,7 @@ export class LibraryView {
             const pages = await getPagesForNote(n.id, n.pageOrder);
             openExportModal({ note: n, pages, currentIndex: 0 });
           }
-        }, [icon('download', 16), 'Export Note...']),
+        }, [icon('export', 16), 'Export Note...']),
         el('div', { class: 'menu-sep' }),
         el('button', {
           class: 'menu-item danger',
@@ -792,19 +907,23 @@ export class LibraryView {
     });
   }
 
-  promptImportPdf() {
-    const inp = document.getElementById('file-pdf-input');
-    inp.value = '';
-    inp.onchange = async () => {
-      const file = inp.files?.[0];
-      if (!file) return;
-      const defaultFolder = store.activeFilter.type === 'folder' ? store.activeFilter.id : null;
-      const note = await importPdfAsNewNote(file, defaultFolder);
-      if (note) {
-        await this.refresh();
-        this.onOpenNote(note.id);
-      }
-    };
-    inp.click();
+  promptImportDocument() {
+    openImportDocumentModal({
+      title: 'Import Document into SidNotes',
+      subtitle: 'Turn PDF, Word (.docx), Text/Markdown, CSV/TSV, HTML, Images, or a Backup into a notebook.',
+      includeBackup: true,
+      onFiles: (files) => this.handleImportedFiles(files)
+    });
+  }
+
+  async handleImportedFiles(files) {
+    const defaultFolder = store.activeFilter.type === 'folder' ? store.activeFilter.id : null;
+    const res = await importDocumentsAsNewNote(files, defaultFolder);
+    if (!res) return;
+    syncManager.schedulePush();
+    await this.refresh();
+    if (!res.restoredBackup && res.id) {
+      this.onOpenNote(res.id);
+    }
   }
 }

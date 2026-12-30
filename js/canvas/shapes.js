@@ -35,6 +35,51 @@ export function resolveShapeFill(sh) {
   return sh.fill || 'none';
 }
 
+function getContrastTextColor(hex) {
+  const clean = String(hex || '').replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62 ? '#0F172A' : '#FFFFFF';
+}
+
+function drawShapeLabel(ctx, sh, cx, cy, w, h) {
+  const raw = String(sh.label || '').trim();
+  if (!raw || LINE_ONLY_SHAPES.has(sh.shape)) return;
+  const maxW = Math.max(24, w * 0.78);
+  const fontSize = Math.max(12, Math.min(22, Math.round(sh.labelSize || Math.min(w, h) * 0.16 || 15)));
+  const lineH = fontSize * 1.28;
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = sh.labelColor || (sh.fillMode === 'solid' ? getContrastTextColor(sh.fillColor || sh.color) : '#0F172A');
+
+  const lines = [];
+  for (const para of raw.split('\n')) {
+    const words = para.split(/\s+/);
+    let cur = '';
+    for (const wd of words) {
+      const test = cur ? `${cur} ${wd}` : wd;
+      if (cur && ctx.measureText(test).width > maxW) {
+        lines.push(cur);
+        cur = wd;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) lines.push(cur);
+  }
+  const startY = cy - ((lines.length - 1) * lineH) / 2;
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], cx, startY + i * lineH, maxW);
+  }
+  ctx.restore();
+}
+
 export function drawShape(ctx, sh) {
   const {
     shape,
@@ -210,6 +255,9 @@ export function drawShape(ctx, sh) {
     ctx.stroke();
   }
 
+  // Optional centered label (rotates seamlessly with the shape!)
+  if (sh.label) drawShapeLabel(ctx, sh, cx, cy, w, h);
+
   ctx.restore();
 }
 
@@ -263,7 +311,12 @@ export function recognizeFreehandShape(pts, color, size) {
   const directDist = Math.hypot(end.x - start.x, end.y - start.y);
 
   if (directDist > 40 && directDist / Math.max(1, pathLen) > 0.91) {
-    return { shape: 'line', x1: start.x, y1: start.y, x2: end.x, y2: end.y, color, size, fillMode: 'none', opacity: 1, zOrder: 'back' };
+    let x2 = end.x;
+    let y2 = end.y;
+    const deg = Math.abs((Math.atan2(y2 - start.y, x2 - start.x) * 180) / Math.PI);
+    if (deg <= 5 || deg >= 175) y2 = start.y;
+    else if (Math.abs(deg - 90) <= 5) x2 = start.x;
+    return { shape: 'line', x1: start.x, y1: start.y, x2, y2, color, size, fillMode: 'none', opacity: 1, zOrder: 'back' };
   }
 
   const isClosed = directDist < Math.max(45, diag * 0.28);
@@ -473,10 +526,12 @@ export function shapeToOutlineStrokes(sh) {
     ], true, step));
   }
 
+  const isClosed = !LINE_ONLY_SHAPES.has(shape);
   return paths.map((pts, idx) => ({
     id: `${id}_p${idx}_${Math.random().toString(36).slice(2, 6)}`,
     tool: 'pen',
-    style: 'ballpoint',
+    style: 'shape',
+    closed: isClosed,
     lineType,
     color,
     size,

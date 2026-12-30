@@ -69,6 +69,54 @@ export async function renderBackgroundLayer(canvas, page, dpr = 1) {
   drawTemplate(ctx, page.width, page.height, page.template || 'blank', page.paperColor || '#FFFFFF', page.templateOptions);
 }
 
+/**
+ * Renders study reveal-tape flash-cover strips over answers/formulas.
+ */
+export function drawTapeStrip(ctx, tape, forceReveal = false) {
+  const { x1, y1, x2, y2, width = 28, color = '#6366F1', revealed = false } = tape;
+  const isOpen = forceReveal || !!revealed;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 2) return;
+  const ang = Math.atan2(dy, dx);
+
+  ctx.save();
+  ctx.translate(x1, y1);
+  ctx.rotate(ang);
+  if (isOpen) {
+    // Faint dashed outline showing where revealed tape sits so user can re-hide it easily
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(0, -width / 2, len, width);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.05;
+    ctx.fillRect(0, -width / 2, len, width);
+  } else {
+    // Opaque hatched study cover strip
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    roundRect(ctx, 0, -width / 2, len, width, Math.min(8, width * 0.28));
+    ctx.fill();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 3;
+    for (let sx = -width; sx < len + width; sx += 14) {
+      ctx.beginPath();
+      ctx.moveTo(sx, -width);
+      ctx.lineTo(sx + width, width);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(1, -width / 2 + 1, Math.max(0, len - 2), Math.max(0, width - 2));
+  }
+  ctx.restore();
+}
+
 export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
   const ctx = sizeCanvasDpr(canvas, page.width, page.height, dpr);
   ctx.clearRect(0, 0, page.width, page.height);
@@ -86,7 +134,7 @@ export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
     if (s.tool === 'highlighter') drawStroke(ctx, s);
   }
 
-  // 3. Pen & pencil strokes ALWAYS crisp on top of shapes & highlighters
+  // 3. Pen & pencil strokes crisp on top of shapes & highlighters
   for (const s of strokes) {
     if (hiddenIds && hiddenIds.has(s.id)) continue;
     if (s.tool !== 'highlighter') drawStroke(ctx, s);
@@ -96,6 +144,12 @@ export function renderInkLayer(canvas, page, dpr = 1, hiddenIds = null) {
   for (const sh of page.shapes || []) {
     if (hiddenIds && hiddenIds.has(sh.id)) continue;
     if (sh.zOrder === 'front') drawShape(ctx, sh);
+  }
+
+  // 5. Study Reveal-Tape strips sit on top of ink so answers stay hidden until tapped!
+  for (const tp of page.tapes || []) {
+    if (hiddenIds && hiddenIds.has(tp.id)) continue;
+    drawTapeStrip(ctx, tp, false);
   }
 }
 
@@ -143,6 +197,8 @@ export async function renderPageToCanvas(page, scale = 1, options = {}) {
       drawTextItem(ctx, item);
     } else if (item.type === 'table') {
       drawTableItem(ctx, item);
+    } else if (item.type === 'link') {
+      drawLinkItem(ctx, item);
     }
   }
 
@@ -162,7 +218,29 @@ export async function renderPageToCanvas(page, scale = 1, options = {}) {
     if (sh.zOrder === 'front') drawShape(ctx, sh);
   }
 
+  // 7. Study Reveal-Tape strips (shown when hidden, subtle dashed when revealed)
+  for (const tp of page.tapes || []) {
+    if (!tp.revealed) drawTapeStrip(ctx, tp, false);
+  }
+
   return out;
+}
+
+function drawLinkItem(ctx, item) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(59, 110, 245, 0.12)';
+  ctx.strokeStyle = 'rgba(59, 110, 245, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  roundRect(ctx, item.x, item.y, item.w || 180, item.h || 38, 999);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#2B5CE6';
+  ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(`↗ ${item.label || 'Open Link'}`, item.x + 14, item.y + (item.h || 38) / 2, Math.max(20, (item.w || 180) - 24));
+  ctx.restore();
 }
 
 function drawTableItem(ctx, item) {

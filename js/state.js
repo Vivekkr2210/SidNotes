@@ -44,6 +44,7 @@ export const defaultToolState = {
   },
   shape: {
     kind: 'rect', // 18 shapes in shapes.js
+    mode: 'draw', // draw (drag always creates new shape, even inside others) | select (drag moves any shape)
     lineType: 'solid',
     color: '#3B6EF5',
     fillMode: 'none', // none | tint | solid
@@ -58,6 +59,10 @@ export const defaultToolState = {
     mode: 'trail', // trail | dot
     color: '#FF2D55',
     size: 6
+  },
+  tape: {
+    color: '#6366F1',
+    size: 28
   }
 };
 
@@ -69,8 +74,13 @@ export const store = {
   stylusEraserShortcut: true, // S Pen button / tail tip switches to eraser
   twoFingerUndo: true,       // 2-finger tap to undo
   snapShapes: true,          // hold briefly / quick straight-line hint
+  snapAlignment: true,       // smart dotted alignment guides when moving/resizing shapes
   inkStabilization: 15,      // 0..100 (default 15 = crisp true handwriting, zero rounding!)
   toolbarPosition: 'bottom', // bottom | top | left | right | floating
+  studyMode: false,          // tap reveal-tape strips anywhere without switching tools
+  rulerEnabled: false,       // on-canvas ruler/protractor overlay
+  lastBackupAt: 0,           // timestamp of last exported full/note backup
+  defaultNotePreset: { template: 'lined', paperColor: '#FFFFFF', orientation: 'portrait' },
   viewMode: 'grid',          // grid | list
   sortBy: 'updatedAt',       // updatedAt | createdAt | title
   sidebarCollapsed: window.innerWidth <= 820,
@@ -101,6 +111,7 @@ export const store = {
     if (typeof prefs.stylusEraserShortcut === 'boolean') this.stylusEraserShortcut = prefs.stylusEraserShortcut;
     if (typeof prefs.twoFingerUndo === 'boolean') this.twoFingerUndo = prefs.twoFingerUndo;
     if (typeof prefs.snapShapes === 'boolean') this.snapShapes = prefs.snapShapes;
+    if (typeof prefs.snapAlignment === 'boolean') this.snapAlignment = prefs.snapAlignment;
     if (typeof prefs.inkStabilization === 'number') this.inkStabilization = Math.max(0, Math.min(100, prefs.inkStabilization));
     // One-time migration: lower overly mushy legacy 35%+ default to crisp 15% faithful handwriting
     if (!prefs.stab_crisp_v1) {
@@ -109,6 +120,12 @@ export const store = {
       await setPref('stab_crisp_v1', true);
     }
     if (prefs.toolbarPosition) this.toolbarPosition = prefs.toolbarPosition;
+    if (typeof prefs.studyMode === 'boolean') this.studyMode = prefs.studyMode;
+    if (typeof prefs.rulerEnabled === 'boolean') this.rulerEnabled = prefs.rulerEnabled;
+    if (typeof prefs.lastBackupAt === 'number') this.lastBackupAt = prefs.lastBackupAt;
+    if (prefs.defaultNotePreset && typeof prefs.defaultNotePreset === 'object') {
+      this.defaultNotePreset = { ...this.defaultNotePreset, ...prefs.defaultNotePreset };
+    }
     if (prefs.viewMode) this.viewMode = prefs.viewMode;
     if (prefs.sortBy) this.sortBy = prefs.sortBy;
     if (Array.isArray(prefs.colorFavorites) && prefs.colorFavorites.length >= 3) this.colorFavorites = prefs.colorFavorites;
@@ -123,7 +140,8 @@ export const store = {
         highlighter: { ...defaultToolState.highlighter, ...(prefs.tool.highlighter || {}) },
         eraser: { ...defaultToolState.eraser, ...(prefs.tool.eraser || {}) },
         shape: { ...defaultToolState.shape, ...(prefs.tool.shape || {}) },
-        laser: { ...defaultToolState.laser, ...(prefs.tool.laser || {}) }
+        laser: { ...defaultToolState.laser, ...(prefs.tool.laser || {}) },
+        tape: { ...defaultToolState.tape, ...(prefs.tool.tape || {}) }
       };
     }
     // One-time migration: switch legacy saved 'stroke' eraser default to 'area' (partial erase)

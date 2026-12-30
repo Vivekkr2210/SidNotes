@@ -264,7 +264,23 @@ export function drawStroke(ctx, stroke) {
 
   // Pen tools
   ctx.globalAlpha = opacity;
-  if (dash.length) {
+  if (style === 'shape') {
+    // Crisp uniform geometric outline matching drawShape() pixel-for-pixel (exact corners, zero thinning!)
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, size);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (dash.length) ctx.setLineDash(dash);
+    ctx.beginPath();
+    if (pts.length === 1) {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[0].x + 0.01, pts[0].y);
+    } else {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.stroke();
+  } else if (dash.length) {
     ctx.strokeStyle = color;
     ctx.lineWidth = size;
     ctx.lineCap = 'round';
@@ -431,7 +447,7 @@ function drawVariableWidthStroke(ctx, pts, baseSize, style, fillStyle, taperScal
   const endMidY = (lLast.y + rLast.y) * 0.5;
   const endR = Math.hypot(lLast.x - rLast.x, lLast.y - rLast.y) * 0.5;
   const endAngle = Math.atan2(lLast.y - endMidY, lLast.x - endMidX);
-  ctx.arc(endMidX, endMidY, endR, endAngle, endAngle + Math.PI, false);
+  ctx.arc(endMidX, endMidY, endR, endAngle, endAngle - Math.PI, true);
 
   for (let i = rightPts.length - 2; i >= 1; i--) {
     const mx = (rightPts[i].x + rightPts[i - 1].x) * 0.5;
@@ -441,13 +457,13 @@ function drawVariableWidthStroke(ctx, pts, baseSize, style, fillStyle, taperScal
   const rFirst = rightPts[0];
   ctx.lineTo(rFirst.x, rFirst.y);
 
-  // Rounded start cap
+  // Rounded start cap (CCW sweeps outward behind the first point!)
   const lFirst = leftPts[0];
   const startMidX = (lFirst.x + rFirst.x) * 0.5;
   const startMidY = (lFirst.y + rFirst.y) * 0.5;
   const startR = Math.hypot(lFirst.x - rFirst.x, lFirst.y - rFirst.y) * 0.5;
   const startAngle = Math.atan2(rFirst.y - startMidY, rFirst.x - startMidX);
-  ctx.arc(startMidX, startMidY, startR, startAngle, startAngle + Math.PI, false);
+  ctx.arc(startMidX, startMidY, startR, startAngle, startAngle - Math.PI, true);
 
   ctx.closePath();
   ctx.fill();

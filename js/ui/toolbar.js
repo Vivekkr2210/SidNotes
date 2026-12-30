@@ -17,7 +17,11 @@ export class FloatingToolbar {
     this.onInsertImage = opts.onInsertImage;
     this.onInsertSticker = opts.onInsertSticker;
     this.onInsertTable = opts.onInsertTable;
+    this.onInsertLink = opts.onInsertLink || (() => {});
     this.onToggleAudio = opts.onToggleAudio;
+    this.onToggleRuler = opts.onToggleRuler || (() => {});
+    this.isRulerActive = opts.isRulerActive || (() => false);
+    this.onTapeBulkAction = opts.onTapeBulkAction || (() => {});
     this.onToolChange = opts.onToolChange || (() => {});
     this.onPositionChange = opts.onPositionChange || (() => {});
 
@@ -88,6 +92,7 @@ export class FloatingToolbar {
       else if (toolId === 'eraser') this.openEraserPopover(anchorBtn);
       else if (toolId === 'shape') this.openShapePopover(anchorBtn);
       else if (toolId === 'laser') this.openLaserPopover(anchorBtn);
+      else if (toolId === 'tape') this.openTapePopover(anchorBtn);
     }
   }
 
@@ -130,21 +135,51 @@ export class FloatingToolbar {
     const t = store.tool;
     this.el.innerHTML = '';
 
-    const dragHandle = el('div', { class: 'tb-drag-handle', title: 'Drag toolbar anywhere' }, icon('grip', 14));
+    const dragHandle = el('button', {
+      class: 'tb-drag-handle',
+      type: 'button',
+      title: 'Drag toolbar anywhere (or click placement icon to dock)',
+      'aria-label': 'Drag toolbar'
+    }, [el('span', { class: 'tb-grip-bar' })]);
+
+    const configurableTools = new Set(['pen', 'pencil', 'highlighter', 'laser', 'eraser', 'shape', 'tape']);
+    const openToolPopover = (toolId, anchor) => {
+      if (toolId === 'pen') this.openPenPopover(anchor);
+      else if (toolId === 'pencil') this.openPencilPopover(anchor);
+      else if (toolId === 'highlighter') this.openHighlighterPopover(anchor);
+      else if (toolId === 'eraser') this.openEraserPopover(anchor);
+      else if (toolId === 'shape') this.openShapePopover(anchor);
+      else if (toolId === 'laser') this.openLaserPopover(anchor);
+      else if (toolId === 'tape') this.openTapePopover(anchor);
+    };
 
     const toolBtn = (id, iconName, title, dotColor = null) => {
+      const isAct = t.activeTool === id;
+      const canTune = configurableTools.has(id);
       const btn = el('button', {
-        class: `tool-btn ${t.activeTool === id ? 'active' : ''}`,
+        class: `tool-btn ${isAct ? 'active' : ''}`,
+        type: 'button',
         title,
+        'aria-label': title,
+        'aria-pressed': isAct ? 'true' : 'false',
         onclick: () => this.setTool(id, btn)
       }, [
-        icon(iconName, 20),
-        dotColor ? el('span', { style: { position: 'absolute', bottom: '5px', left: '50%', transform: 'translateX(-50%)', width: '16px', height: '3px', borderRadius: '2px', background: dotColor } }) : null
+        icon(iconName, 19, isAct ? 2.05 : 1.85),
+        dotColor ? el('span', { class: 'tool-ink-bar', style: { background: dotColor } }) : null,
+        isAct && canTune ? el('span', { class: 'tool-tune-dot', title: 'Tap again for options' }) : null
       ]);
       return btn;
     };
 
-    const sep = () => el('div', { class: 'tb-sep' });
+    const actionBtn = (iconName, title, onClick) => el('button', {
+      class: 'tool-btn',
+      type: 'button',
+      title,
+      'aria-label': title,
+      onclick: onClick
+    }, icon(iconName, 19, 1.85));
+
+    const sep = () => el('div', { class: 'tb-sep', role: 'separator' });
 
     const activeColor = t.activeTool === 'highlighter' ? t.highlighter.color
       : t.activeTool === 'pencil' ? t.pencil.color
@@ -213,92 +248,182 @@ export class FloatingToolbar {
       ]), this.popoverOpts);
     };
 
-    // Dedicated Color Wheel button directly on toolbar (4th slot)!
+    // Refined Color Wheel swatch matching the exact size & geometry of the 3 preset swatches
     const wheelBtn = el('button', {
-      class: 'tool-btn',
-      title: 'Color wheel (pick any color)',
+      class: 'q-color q-color-wheel',
+      type: 'button',
+      title: 'Color wheel (pick any custom color)',
+      'aria-label': 'Open color wheel',
       onclick: () => this.openColorWheelPopover(wheelBtn, activeColor, setActiveColor)
     }, [
-      el('span', {
-        style: {
-          width: '22px',
-          height: '22px',
-          borderRadius: '50%',
-          background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)',
-          border: '2px solid var(--bg-surface)',
-          boxShadow: `0 0 0 2px ${activeColor}`
-        }
-      })
+      el('span', { class: 'q-wheel-core', style: { background: activeColor } })
     ]);
 
-    const quickColors = el('div', { class: 'quick-colors' }, [
-      ...palette.map((c, idx) => {
-        const isAct = activeColor.toLowerCase() === c.toLowerCase();
-        const btn = el('button', {
-          class: `q-color ${isAct ? 'active' : ''}`,
-          style: { background: c },
-          title: `Color slot ${idx + 1} (${c}) — tap again or right-click to change`,
-          onclick: () => {
-            if (isAct) editSlotColor(btn, idx);
-            else setActiveColor(c);
-          },
-          oncontextmenu: (e) => {
-            e.preventDefault();
-            editSlotColor(btn, idx);
+    const eyedropperBtn = el('button', {
+      class: `tb-mini-btn ${t.activeTool === 'eyedropper' ? 'active' : ''}`,
+      type: 'button',
+      title: 'Eyedropper — pick any color from canvas (or screen)',
+      'aria-label': 'Eyedropper color picker',
+      onclick: async () => {
+        if (window.EyeDropper) {
+          try {
+            const res = await new window.EyeDropper().open();
+            if (res?.sRGBHex) {
+              setActiveColor(res.sRGBHex.toUpperCase());
+              return;
+            }
+          } catch {
+            // User cancelled or API blocked -> fall through cleanly
           }
-        });
-        // Long-press support for touch/stylus on tablets!
-        let lpTimer = null;
-        btn.addEventListener('pointerdown', () => {
-          lpTimer = setTimeout(() => { editSlotColor(btn, idx); }, 480);
-        });
-        ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => {
-          btn.addEventListener(ev, () => clearTimeout(lpTimer));
-        });
-        return btn;
-      }),
-      wheelBtn
+        }
+        this.setTool('eyedropper');
+      }
+    }, icon('eyedropper', 14));
+
+    const colorGroup = el('div', { class: 'tb-group tb-color-well', role: 'group', 'aria-label': 'Colors' }, [
+      el('div', { class: 'quick-colors' }, [
+        ...palette.map((c, idx) => {
+          const isAct = activeColor.toLowerCase() === c.toLowerCase();
+          const btn = el('button', {
+            class: `q-color ${isAct ? 'active' : ''}`,
+            type: 'button',
+            style: { background: c },
+            title: `Color slot ${idx + 1} (${c}) — tap again, long-press, or right-click to change`,
+            'aria-label': `Color ${c}`,
+            'aria-pressed': isAct ? 'true' : 'false',
+            onclick: () => {
+              if (isAct) editSlotColor(btn, idx);
+              else setActiveColor(c);
+            },
+            oncontextmenu: (e) => {
+              e.preventDefault();
+              editSlotColor(btn, idx);
+            }
+          });
+          // Long-press support for touch/stylus on tablets!
+          let lpTimer = null;
+          btn.addEventListener('pointerdown', () => {
+            lpTimer = setTimeout(() => { editSlotColor(btn, idx); }, 480);
+          });
+          ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => {
+            btn.addEventListener(ev, () => clearTimeout(lpTimer));
+          });
+          return btn;
+        }),
+        wheelBtn,
+        eyedropperBtn
+      ])
     ]);
 
-    const stickerBtn = el('button', {
-      class: 'tool-btn',
-      title: 'Insert sticker',
-      onclick: () => this.openStickerPopover(stickerBtn)
-    }, icon('sticker', 20));
+    // Compact live size / options chip for configurable tools
+    const sizeInfo = this.getActiveSizeInfo();
+    const sizeChip = sizeInfo ? el('button', {
+      class: 'tb-size-chip',
+      type: 'button',
+      title: `Adjust ${t.activeTool} thickness (${sizeInfo.label})`,
+      'aria-label': `Tool thickness ${sizeInfo.label}`,
+      onclick: () => openToolPopover(t.activeTool, sizeChip)
+    }, [
+      el('span', { class: 'tb-size-dot-box' }, [
+        el('span', { class: 'tb-size-dot' })
+      ]),
+      el('span', { class: 'tb-size-num', text: sizeInfo.label })
+    ]) : null;
 
-    const tableBtn = el('button', {
-      class: 'tool-btn',
-      title: 'Insert editable table',
-      onclick: () => this.openTablePopover(tableBtn)
-    }, icon('table', 20));
+    if (sizeChip) {
+      colorGroup.appendChild(el('div', { class: 'tb-well-divider' }));
+      colorGroup.appendChild(sizeChip);
+    }
 
-    const posBtn = el('button', {
-      class: 'tool-btn',
-      title: 'Toolbar placement (Top / Bottom / Left / Right / Float)',
-      onclick: () => this.openPositionPopover(posBtn)
-    }, icon('layout', 18));
+    const drawGroup = el('div', { class: 'tb-group', role: 'group', 'aria-label': 'Drawing tools' }, [
+      toolBtn('pen', 'pen', 'Pen (P) — tap again for styles & stabilizer', t.pen.color),
+      toolBtn('pencil', 'pencil', 'Pencil — tap again for options', t.pencil.color),
+      toolBtn('highlighter', 'highlighter', 'Highlighter (H) — tap again for width & opacity', t.highlighter.color),
+      toolBtn('tape', 'tape', 'Study Reveal Tape (S) — hide answers & tap to reveal', (t.tape || {}).color || '#6366F1'),
+      toolBtn('laser', 'laser', 'Laser pointer (R) — fading beam / dot', t.laser.color),
+      toolBtn('eraser', 'eraser', 'Eraser (E) — tap again for area/stroke mode'),
+      toolBtn('lasso', 'lasso', 'Lasso select & move (L)'),
+      toolBtn('shape', 'shapes', 'Shapes — tap again for library & Draw/Select mode', t.activeTool === 'shape' ? t.shape.color : null)
+    ]);
+
+    const stickerBtn = actionBtn('sticker', 'Insert sticker', () => this.openStickerPopover(stickerBtn));
+    const tableBtn = actionBtn('table', 'Insert editable table', () => this.openTablePopover(tableBtn));
+    const linkBtn = actionBtn('link', 'Insert internal page or note link', () => this.onInsertLink?.());
+
+    const insertGroup = el('div', { class: 'tb-group', role: 'group', 'aria-label': 'Insert' }, [
+      toolBtn('text', 'text', 'Text box (T)'),
+      tableBtn,
+      linkBtn,
+      actionBtn('image', 'Insert image', () => this.onInsertImage?.()),
+      stickerBtn,
+      actionBtn('mic', 'Audio memos', () => this.onToggleAudio?.())
+    ]);
+
+    const rulerBtn = el('button', {
+      class: `tool-btn ${this.isRulerActive() ? 'active' : ''}`,
+      type: 'button',
+      title: 'Ruler / Protractor (G)',
+      'aria-label': 'Toggle ruler overlay',
+      onclick: () => {
+        this.onToggleRuler();
+        this.render();
+      }
+    }, icon('ruler', 19, 1.85));
+
+    const posBtn = actionBtn('layout', 'Toolbar placement (Top / Bottom / Left / Right / Float)', () => this.openPositionPopover(posBtn));
+    const viewGroup = el('div', { class: 'tb-group', role: 'group', 'aria-label': 'Navigation & layout' }, [
+      rulerBtn,
+      toolBtn('hand', 'hand', 'Scroll / pan mode'),
+      posBtn
+    ]);
 
     this.el.append(
       dragHandle,
-      toolBtn('pen', 'pen', 'Pen (tap again for styles & color wheel)', t.pen.color),
-      toolBtn('pencil', 'pencil', 'Pencil (tap again for options)', t.pencil.color),
-      toolBtn('highlighter', 'highlighter', 'Highlighter (tap again for options)', t.highlighter.color),
-      toolBtn('laser', 'laser', 'Laser pointer pen (fading trail / dot)', t.laser.color),
-      toolBtn('eraser', 'eraser', 'Eraser (tap again for stroke/area mode)'),
-      toolBtn('lasso', 'lasso', 'Lasso select & move / to text'),
-      toolBtn('shape', 'shapes', 'Shapes (tap again to pick shape)'),
+      drawGroup,
       sep(),
-      quickColors,
+      colorGroup,
       sep(),
-      toolBtn('text', 'text', 'Add / edit text box'),
-      tableBtn,
-      el('button', { class: 'tool-btn', title: 'Insert image', onclick: () => this.onInsertImage?.() }, icon('image', 20)),
-      stickerBtn,
-      el('button', { class: 'tool-btn', title: 'Audio memos', onclick: () => this.onToggleAudio?.() }, icon('mic', 20)),
+      insertGroup,
       sep(),
-      toolBtn('hand', 'hand', 'Scroll / pan mode'),
-      posBtn
+      viewGroup
     );
+    this.syncSizeChip();
+  }
+
+  getActiveSizeInfo() {
+    const t = store.tool;
+    const map = {
+      pen: { size: t.pen.size, min: 1.5, max: 18, color: t.pen.color },
+      pencil: { size: t.pencil.size, min: 2, max: 18, color: t.pencil.color },
+      highlighter: { size: t.highlighter.size, min: 12, max: 52, color: t.highlighter.color },
+      eraser: { size: t.eraser.size, min: 10, max: 72, color: null },
+      shape: { size: t.shape.size, min: 1, max: 16, color: t.shape.color },
+      laser: { size: t.laser.size, min: 3, max: 14, color: t.laser.color },
+      tape: { size: (t.tape || {}).size || 28, min: 16, max: 60, color: (t.tape || {}).color || '#6366F1' }
+    };
+    const cfg = map[t.activeTool];
+    if (!cfg) return null;
+    const num = Number.isInteger(cfg.size) ? String(cfg.size) : cfg.size.toFixed(1);
+    const ratio = Math.max(0, Math.min(1, (cfg.size - cfg.min) / Math.max(1, cfg.max - cfg.min)));
+    const dotPx = Math.round(3 + ratio * 9); // smooth 3px..12px preview across each tool's real range
+    return { ...cfg, label: `${num}px`, dotPx, isEraser: t.activeTool === 'eraser' };
+  }
+
+  syncSizeChip() {
+    const chip = this.el.querySelector('.tb-size-chip');
+    const info = this.getActiveSizeInfo();
+    if (!chip || !info) return;
+    chip.title = `Adjust ${store.tool.activeTool} thickness (${info.label})`;
+    chip.setAttribute('aria-label', `Tool thickness ${info.label}`);
+    const dot = chip.querySelector('.tb-size-dot');
+    if (dot) {
+      dot.style.width = `${info.dotPx}px`;
+      dot.style.height = `${info.dotPx}px`;
+      dot.style.background = info.isEraser ? 'transparent' : info.color;
+      dot.style.border = info.isEraser ? '1.5px solid currentColor' : '1px solid rgba(15, 23, 42, 0.14)';
+    }
+    const numEl = chip.querySelector('.tb-size-num');
+    if (numEl) numEl.textContent = info.label;
   }
 
   openColorWheelPopover(anchor, initialColor, onPick) {
@@ -333,6 +458,46 @@ export class FloatingToolbar {
     openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, [
       el('span', { class: 'field-label', text: 'Toolbar Placement' }),
       grid
+    ]), this.popoverOpts);
+  }
+
+  openTapePopover(anchor) {
+    if (!store.tool.tape) store.tool.tape = { color: '#6366F1', size: 28 };
+    const tc = store.tool.tape;
+    const sizeLbl = el('span', { style: { fontWeight: '700', fontSize: '12px' }, text: `${tc.size}px` });
+    const palette = ['#6366F1', '#3B6EF5', '#10B981', '#F59E0B', '#EC4899', '#334155'];
+    const swatches = el('div', { class: 'swatch-grid' });
+    const renderSwatches = () => {
+      swatches.innerHTML = '';
+      for (const c of palette) {
+        swatches.appendChild(el('button', {
+          class: `swatch ${tc.color.toLowerCase() === c.toLowerCase() ? 'active' : ''}`,
+          style: { background: c },
+          onclick: () => { tc.color = c; store.saveTool(); renderSwatches(); this.render(); }
+        }));
+      }
+    };
+    renderSwatches();
+
+    openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '240px' } }, [
+      el('div', { style: { fontWeight: '700', fontSize: '12.5px' }, text: 'Study Reveal Tape' }),
+      el('div', { style: { fontSize: '11.5px', color: 'var(--text-3)' }, text: 'Drag over answers to cover them. Tap any strip to reveal/hide.' }),
+      el('div', { class: 'field' }, [
+        el('div', { style: { display: 'flex', justifyContent: 'space-between' } }, [
+          el('span', { class: 'field-label', text: 'Tape Width' }),
+          sizeLbl
+        ]),
+        el('input', {
+          class: 'range', type: 'range', min: '16', max: '60', step: '2', value: tc.size,
+          oninput: (e) => { tc.size = parseInt(e.target.value, 10); sizeLbl.textContent = `${tc.size}px`; this.syncSizeChip(); store.saveTool(); }
+        })
+      ]),
+      swatches,
+      el('div', { style: { display: 'flex', gap: '6px' } }, [
+        el('button', { class: 'btn btn-secondary btn-sm', style: { flex: '1' }, text: 'Reveal All', onclick: () => { this.onTapeBulkAction('reveal'); closePopover(); } }),
+        el('button', { class: 'btn btn-secondary btn-sm', style: { flex: '1' }, text: 'Hide All', onclick: () => { this.onTapeBulkAction('hide'); closePopover(); } })
+      ]),
+      el('button', { class: 'btn btn-danger btn-sm', text: 'Clear Tape on Page', onclick: () => { this.onTapeBulkAction('clear'); closePopover(); } })
     ]), this.popoverOpts);
   }
 
@@ -374,7 +539,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '3', max: '14', step: '1', value: l.size,
-          oninput: (e) => { l.size = parseInt(e.target.value, 10); sizeLabel.textContent = `${l.size}px`; store.saveTool(); }
+          oninput: (e) => { l.size = parseInt(e.target.value, 10); sizeLabel.textContent = `${l.size}px`; this.syncSizeChip(); store.saveTool(); }
         })
       ]),
       swatches,
@@ -526,7 +691,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '1.5', max: '18', step: '0.5', value: p.size,
-          oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); store.saveTool(); }
+          oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); this.syncSizeChip(); store.saveTool(); }
         })
       ]),
       this.buildStabilizerControl(),
@@ -562,7 +727,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '2', max: '18', step: '0.5', value: p.size,
-          oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); store.saveTool(); }
+          oninput: (e) => { p.size = parseFloat(e.target.value); sizeLabel.textContent = `${p.size}px`; redraw(); this.syncSizeChip(); store.saveTool(); }
         })
       ]),
       this.buildStabilizerControl(),
@@ -599,7 +764,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '12', max: '52', step: '2', value: h.size,
-          oninput: (e) => { h.size = parseFloat(e.target.value); sizeLabel.textContent = `${h.size}px`; redraw(); store.saveTool(); }
+          oninput: (e) => { h.size = parseFloat(e.target.value); sizeLabel.textContent = `${h.size}px`; redraw(); this.syncSizeChip(); store.saveTool(); }
         })
       ]),
       el('div', { class: 'field' }, [
@@ -647,7 +812,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '10', max: '72', step: '2', value: er.size,
-          oninput: (e) => { er.size = parseFloat(e.target.value); sizeLabel.textContent = `${er.size}px`; store.saveTool(); }
+          oninput: (e) => { er.size = parseFloat(e.target.value); sizeLabel.textContent = `${er.size}px`; this.syncSizeChip(); store.saveTool(); }
         })
       ])
     ]), this.popoverOpts);
@@ -713,6 +878,37 @@ export class FloatingToolbar {
   openShapePopover(anchor) {
     const sh = store.tool.shape;
     if (!sh.fillMode) sh.fillMode = sh.filled ? 'tint' : 'none';
+    if (!sh.mode) sh.mode = 'draw';
+
+    const modeRow = el('div', { style: { display: 'flex', gap: '5px' } });
+    const renderMode = () => {
+      modeRow.innerHTML = '';
+      for (const m of [
+        { id: 'draw', label: 'Draw New (nested OK)' },
+        { id: 'select', label: 'Select / Move' }
+      ]) {
+        modeRow.appendChild(el('button', {
+          class: `chip ${sh.mode === m.id ? 'active' : ''}`,
+          style: { flex: '1', justifyContent: 'center', height: '28px', fontSize: '11px' },
+          text: m.label,
+          onclick: () => {
+            sh.mode = m.id;
+            store.saveTool();
+            renderMode();
+          }
+        }));
+      }
+    };
+    renderMode();
+
+    const snapBtn = el('button', {
+      class: `switch ${store.snapAlignment ? 'on' : ''}`,
+      onclick: async () => {
+        await store.updatePref('snapAlignment', !store.snapAlignment);
+        snapBtn.classList.toggle('on', store.snapAlignment);
+      }
+    });
+
     const grid = el('div', { class: 'shape-grid' });
     const renderGrid = () => {
       grid.innerHTML = '';
@@ -721,7 +917,13 @@ export class FloatingToolbar {
           class: `shape-btn ${sh.kind === item.id ? 'active' : ''}`,
           style: { width: '40px', height: '38px' },
           title: item.name,
-          onclick: () => { sh.kind = item.id; store.saveTool(); renderGrid(); }
+          onclick: () => {
+            sh.kind = item.id;
+            sh.mode = 'draw';
+            store.saveTool();
+            renderMode();
+            renderGrid();
+          }
         }, icon(item.icon, 19)));
       }
     };
@@ -765,8 +967,15 @@ export class FloatingToolbar {
     });
 
     openPopover(anchor, el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '276px' } }, [
-      el('span', { class: 'field-label', text: 'Shape Library (tap existing shape to resize/rotate)' }),
+      el('div', { class: 'field' }, [
+        el('span', { class: 'field-label', text: 'Shape Mode (move while selected, deselect to draw anywhere)' }),
+        modeRow
+      ]),
       grid,
+      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } }, [
+        el('span', { class: 'field-label', text: 'Smart Alignment Guides' }),
+        snapBtn
+      ]),
       el('div', { class: 'field' }, [
         el('span', { class: 'field-label', text: 'Fill Mode' }),
         fillRow
@@ -782,7 +991,7 @@ export class FloatingToolbar {
         ]),
         el('input', {
           class: 'range', type: 'range', min: '1', max: '16', step: '0.5', value: sh.size,
-          oninput: (e) => { sh.size = parseFloat(e.target.value); sizeLbl.textContent = `${sh.size}px`; store.saveTool(); }
+          oninput: (e) => { sh.size = parseFloat(e.target.value); sizeLbl.textContent = `${sh.size}px`; this.syncSizeChip(); store.saveTool(); }
         })
       ]),
       el('div', { class: 'field' }, [

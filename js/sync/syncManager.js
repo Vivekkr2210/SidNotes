@@ -351,7 +351,43 @@ class SyncManager {
     for (const n of remote.notes || []) {
       if (tombSet.has(`note:${n.id}`)) continue;
       const loc = localNotes.get(n.id);
-      if (!loc || (n.updatedAt || 0) > (loc.updatedAt || 0)) {
+      if (!loc) {
+        await putNote(n);
+        changed = true;
+        continue;
+      }
+      const locNewerThanSync = this.lastSyncedAt && (loc.updatedAt || 0) > this.lastSyncedAt + 2000;
+      const remNewerThanSync = this.lastSyncedAt && (n.updatedAt || 0) > this.lastSyncedAt + 2000;
+      const timesDiffer = Math.abs((n.updatedAt || 0) - (loc.updatedAt || 0)) > 2000;
+      if (locNewerThanSync && remNewerThanSync && timesDiffer) {
+        const choice = await new Promise((resolve) => {
+          const modal = openModal({
+            title: 'Sync Conflict Detected',
+            size: 'narrow',
+            body: [
+              el('p', { style: { margin: '0', fontSize: '13.5px', color: 'var(--text-2)' }, text: `"${loc.title || 'Untitled Note'}" was edited on both this device and another device since your last sync.` }),
+              el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: 'var(--text-3)' } }, [
+                el('span', { text: `This device: ${new Date(loc.updatedAt || 0).toLocaleString()}` }),
+                el('span', { text: `Other device: ${new Date(n.updatedAt || 0).toLocaleString()}` })
+              ])
+            ],
+            footer: [
+              el('button', { class: 'btn btn-secondary', text: 'Keep Local', onclick: () => { modal.close(); resolve('local'); } }),
+              el('button', { class: 'btn btn-secondary', text: 'Keep Both', onclick: () => { modal.close(); resolve('both'); } }),
+              el('button', { class: 'btn btn-primary', text: 'Use Remote', onclick: () => { modal.close(); resolve('remote'); } })
+            ]
+          });
+        });
+        if (choice === 'remote') {
+          await putNote(n);
+          changed = true;
+        } else if (choice === 'both') {
+          const copyId = `${loc.id}_conflict_${Date.now().toString(36)}`;
+          await putNote({ ...loc, id: copyId, title: `${loc.title || 'Note'} (Local Copy)`, updatedAt: Date.now() });
+          await putNote(n);
+          changed = true;
+        }
+      } else if ((n.updatedAt || 0) > (loc.updatedAt || 0)) {
         await putNote(n);
         changed = true;
       }

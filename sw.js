@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sidnotes-v23';
+const CACHE_VERSION = 'sidnotes-v31';
 const APP_SHELL = [
   './',
   './index.html',
@@ -24,11 +24,13 @@ const APP_SHELL = [
   './js/canvas/engine.js',
   './js/canvas/pageEngine.js',
   './js/pdf/pdfManager.js',
+  './js/import/docImporter.js',
   './js/export/pdfWriter.js',
   './js/export/exporter.js',
   './js/ui/library.js',
   './js/ui/editor.js',
   './js/ui/toolbar.js',
+  './js/ui/ruler.js',
   './js/ui/mediaLayer.js',
   './js/ui/stickers.js',
   './js/ui/audio.js',

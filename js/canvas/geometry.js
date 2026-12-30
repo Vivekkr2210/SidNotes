@@ -91,6 +91,33 @@ export function rotatePoint(px, py, cx, cy, rotation = 0) {
   return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
 }
 
+/**
+ * Axis-aligned bounding box of a shape AFTER applying its rotation.
+ * Keeps alignment guides accurate to what is visually rendered on screen.
+ */
+export function getRotatedShapeAABB(sh) {
+  const l = Math.min(sh.x1, sh.x2);
+  const t = Math.min(sh.y1, sh.y2);
+  const r = Math.max(sh.x1, sh.x2);
+  const b = Math.max(sh.y1, sh.y2);
+  const rot = sh.rotation || 0;
+  if (!rot) return { left: l, top: t, right: r, bottom: b };
+  const cx = (l + r) / 2;
+  const cy = (t + b) / 2;
+  const corners = [
+    rotatePoint(l, t, cx, cy, rot),
+    rotatePoint(r, t, cx, cy, rot),
+    rotatePoint(r, b, cx, cy, rot),
+    rotatePoint(l, b, cx, cy, rot)
+  ];
+  return {
+    left: Math.min(...corners.map((c) => c.x)),
+    right: Math.max(...corners.map((c) => c.x)),
+    top: Math.min(...corners.map((c) => c.y)),
+    bottom: Math.max(...corners.map((c) => c.y))
+  };
+}
+
 export function hitTestShape(sh, x, y, radius = 12, allowInterior = false) {
   const { shape, x1, y1, x2, y2, rotation = 0 } = sh;
   const hitR = radius + (sh.size || 3) * 0.6;
@@ -112,6 +139,21 @@ export function hitTestShape(sh, x, y, radius = 12, allowInterior = false) {
         distToSegment(px, py, midX, y1, midX, y2) <= hitR ||
         distToSegment(px, py, midX, y2, x2, y2) <= hitR
       );
+    }
+    if (shape === 'curvedArrow') {
+      const cpx = x1 + (x2 - x1) * 0.15;
+      const cpy = y2 + (y1 - y2) * 0.85;
+      const steps = 14;
+      let prevX = x1, prevY = y1;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const mt = 1 - t;
+        const qx = mt * mt * x1 + 2 * mt * t * cpx + t * t * x2;
+        const qy = mt * mt * y1 + 2 * mt * t * cpy + t * t * y2;
+        if (distToSegment(px, py, prevX, prevY, qx, qy) <= hitR) return true;
+        prevX = qx; prevY = qy;
+      }
+      return false;
     }
     return distToSegment(px, py, x1, y1, x2, y2) <= hitR;
   }
@@ -135,12 +177,16 @@ export function hitTestShape(sh, x, y, radius = 12, allowInterior = false) {
 
 /**
  * Area eraser splits a stroke around (ex, ey, radius), returning 0, 1, or more surviving sub-strokes.
+ * For closed shape loops, seamlessly stitches the tail back onto the head when the seam (index 0)
+ * was NOT touched — so erasing anywhere on a shape never breaks or deletes its first pixel!
  */
 export function splitStrokeByEraser(stroke, ex, ey, radius) {
   const pts = stroke.points;
   if (!pts || pts.length === 0) return [];
   const er = radius + (stroke.size || 4) * 0.35;
   let hitAny = false;
+  let hitStart = false;
+  let hitEnd = false;
   const groups = [];
   let current = [];
 
@@ -149,6 +195,8 @@ export function splitStrokeByEraser(stroke, ex, ey, radius) {
     const inside = Math.hypot(p.x - ex, p.y - ey) <= er;
     if (inside) {
       hitAny = true;
+      if (i === 0) hitStart = true;
+      if (i === pts.length - 1) hitEnd = true;
       if (current.length >= 2) groups.push(current);
       current = [];
     } else {
@@ -159,8 +207,18 @@ export function splitStrokeByEraser(stroke, ex, ey, radius) {
 
   if (!hitAny) return [stroke];
   if (groups.length === 0) return [];
+
+  // Seamlessly join tail + head across P0 for closed shapes when P0 itself wasn't erased
+  if (stroke.closed && !hitStart && !hitEnd && groups.length >= 2) {
+    const tail = groups.pop();
+    const head = groups[0];
+    const joinDist = Math.hypot(tail[tail.length - 1].x - head[0].x, tail[tail.length - 1].y - head[0].y);
+    groups[0] = joinDist < 1.5 ? [...tail, ...head.slice(1)] : [...tail, ...head];
+  }
+
   return groups.map((g, idx) => ({
     ...stroke,
+    closed: false,
     id: idx === 0 ? stroke.id : `${stroke.id}_s${idx}_${Math.random().toString(36).slice(2, 5)}`,
     points: g
   }));

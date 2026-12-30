@@ -17,6 +17,7 @@ export class AudioDrawer {
     this.chunks = [];
     this.recording = false;
     this.recStart = 0;
+    this.currentRecId = null;
     this.timerId = null;
 
     this.el = el('div', { class: 'audio-drawer hidden' });
@@ -84,7 +85,7 @@ export class AudioDrawer {
         if (blob.size > 0 && !this._discardNext) {
           const noteId = this.getNoteId();
           const asset = {
-            id: uid('aud'),
+            id: this.currentRecId || uid('aud'),
             noteId,
             kind: 'audio',
             mime: type,
@@ -96,10 +97,12 @@ export class AudioDrawer {
           await putAsset(asset);
           await this.load();
           this.render();
-          showToast('Voice memo saved', 'success');
+          showToast('Voice memo saved (strokes synced!)', 'success');
         }
+        this.currentRecId = null;
         this._discardNext = false;
       };
+      this.currentRecId = uid('aud');
       this.recStart = Date.now();
       this.recording = true;
       this.recorder.start();
@@ -112,6 +115,27 @@ export class AudioDrawer {
     } catch {
       showToast('Microphone permission denied or unavailable', 'error');
     }
+  }
+
+  getRecordingInfo() {
+    if (!this.recording || !this.currentRecId) return null;
+    return { audioId: this.currentRecId, offsetMs: Math.max(0, Date.now() - this.recStart) };
+  }
+
+  async seekAndPlay(audioId, offsetMs = 0) {
+    await this.toggle(true);
+    const sec = Math.max(0, offsetMs / 1000);
+    requestAnimationFrame(() => {
+      const audioTag = this.el.querySelector(`audio[data-audio-id="${audioId}"]`);
+      if (audioTag) {
+        audioTag.currentTime = sec;
+        audioTag.play().catch(() => {});
+        audioTag.closest('.audio-item')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        showToast(`Playing memo at ${formatDuration(sec)}`, 'info', 1400);
+      } else {
+        showToast('Linked voice memo not found', 'error');
+      }
+    });
   }
 
   stopRecording(discard = false) {
@@ -156,7 +180,7 @@ export class AudioDrawer {
       }));
     } else {
       for (const a of this.items) {
-        const audioTag = el('audio', { controls: true, preload: 'metadata', src: this.getUrl(a) });
+        const audioTag = el('audio', { controls: true, preload: 'metadata', src: this.getUrl(a), 'data-audio-id': a.id });
         listEl.appendChild(el('div', { class: 'audio-item' }, [
           el('div', { class: 'audio-item-top' }, [
             el('div', { class: 'audio-item-title', text: a.name || 'Voice Memo' }),

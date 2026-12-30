@@ -3,10 +3,11 @@
 import { store } from '../state.js';
 import { uid, clamp, deepClone, el, showToast } from '../utils.js';
 import { drawStroke, simplifyAndSmooth, StrokeStabilizer } from './ink.js';
-import { drawShape, recognizeFreehandShape, shapeToOutlineStrokes } from './shapes.js';
+import { drawShape, recognizeFreehandShape, shapeToOutlineStrokes, resolveShapeFill, LINE_ONLY_SHAPES } from './shapes.js';
 import {
   getStrokeBounds,
   getShapeBounds,
+  getRotatedShapeAABB,
   unionBounds,
   hitTestStroke,
   hitTestShape,
@@ -17,7 +18,8 @@ import {
   shapeInPolygon,
   itemInPolygon
 } from './geometry.js';
-import { renderBackgroundLayer, renderInkLayer, sizeCanvasDpr } from './renderer.js';
+import { renderBackgroundLayer, renderInkLayer, sizeCanvasDpr, drawTapeStrip } from './renderer.js';
+import { distToSegment } from './geometry.js';
 import { MediaLayer } from '../ui/mediaLayer.js';
 import { icon } from '../icons.js';
 
@@ -37,6 +39,12 @@ export class PageCanvasController {
     this.onFocus = opts.onFocus || (() => {});
     this.onDuplicatePage = opts.onDuplicatePage || (() => {});
     this.onDeletePage = opts.onDeletePage || (() => {});
+    this.onEditShapeLabel = opts.onEditShapeLabel || (() => {});
+    this.onColorPicked = opts.onColorPicked || (() => {});
+    this.onOpenLink = opts.onOpenLink || (() => {});
+    this.getRecordingInfo = opts.getRecordingInfo || (() => null);
+    this.getRuler = opts.getRuler || (() => null);
+    this._lastShapeTap = { id: null, time: 0 };
 
     this.drawSession = null;
     this.snapTimer = null;
@@ -115,7 +123,8 @@ export class PageCanvasController {
         this.onFocus(this);
         this.onBeforeMutate(this);
       },
-      onChange: () => this.onChange(this)
+      onChange: () => this.onChange(this),
+      onOpenLink: (item) => this.onOpenLink(item)
     });
     this.mediaLayer.render();
     this.syncTouchAction();
@@ -179,9 +188,10 @@ export class PageCanvasController {
    */
   appendStrokeToInk(stroke) {
     const dpr = this.renderDpr;
-    // If highlighters (multiply under pen) or front-layer shapes exist, do full ordered render
+    // If highlighters (multiply under pen), front-layer shapes, or study tapes exist, do full ordered render
     const hasFrontShapes = (this.page.shapes || []).some((sh) => sh.zOrder === 'front');
-    if (stroke.tool === 'highlighter' || hasFrontShapes || !this.inkCtx || this.inkDpr !== dpr) {
+    const hasTapes = (this.page.tapes || []).length > 0;
+    if (stroke.tool === 'highlighter' || hasFrontShapes || hasTapes || !this.inkCtx || this.inkDpr !== dpr) {
       this.redrawInk();
       return;
     }
@@ -230,6 +240,8 @@ export class PageCanvasController {
       drawStroke(ctx, this.drawSession.stroke);
     } else if (this.drawSession.mode === 'shape' && this.drawSession.shape) {
       drawShape(ctx, this.drawSession.shape);
+    } else if (this.drawSession.mode === 'tape' && this.drawSession.tape) {
+      drawTapeStrip(ctx, this.drawSession.tape, false);
     } else if (this.drawSession.mode === 'lasso' && this.drawSession.poly?.length > 1) {
       ctx.save();
       ctx.strokeStyle = '#3B6EF5';
@@ -287,50 +299,79 @@ export class PageCanvasController {
       ctx.restore();
     }
 
-    // Selected Shape: crisp rotated bounding box + 8 resize handles + top rotate handle
+    // Selected Shape:
+    // - Lines/arrows/connectors: 2 crisp endpoint handles along the line (NO rectangle box!)
+    // - Closed shapes: rotated bounding box + 8 resize handles + top rotate handle
     const selSh = this.getSelectedShape();
     if (selSh) {
       const geo = this.getShapeHandleGeometry(selSh);
-      const { cx, cy, left, top, w, h, handles, rotHandle, rotation } = geo;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(rotation);
-      ctx.translate(-cx, -cy);
+      if (geo.isLine) {
+        const { p1, p2, handles } = geo;
+        ctx.save();
+        // Subtle dashed highlight strictly along the line path (never a rectangle box!)
+        ctx.strokeStyle = 'rgba(59, 110, 245, 0.55)';
+        ctx.lineWidth = 1.6 / this.zoom;
+        ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      ctx.strokeStyle = '#3B6EF5';
-      ctx.lineWidth = 1.75 / this.zoom;
-      ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
-      ctx.strokeRect(left - 4, top - 4, w + 8, h + 8);
-      ctx.setLineDash([]);
+        // 2 crisp circular endpoint handles (start & end)
+        const hs = 7.5 / this.zoom;
+        for (const hd of handles) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.strokeStyle = '#3B6EF5';
+          ctx.lineWidth = 2.4 / this.zoom;
+          ctx.beginPath();
+          ctx.arc(hd.x, hd.y, hs, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        const { cx, cy, left, top, w, h, handles, rotHandle, rotation } = geo;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(rotation);
+        ctx.translate(-cx, -cy);
 
-      // Stem line to rotation handle
-      ctx.beginPath();
-      ctx.moveTo(cx, top - 4);
-      ctx.lineTo(rotHandle.localX, rotHandle.localY);
-      ctx.stroke();
-
-      // Rotation handle circle
-      const rhr = 7.5 / this.zoom;
-      ctx.fillStyle = '#3B6EF5';
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 2 / this.zoom;
-      ctx.beginPath();
-      ctx.arc(rotHandle.localX, rotHandle.localY, rhr, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // 8 resize handles (corners + edge midpoints)
-      const hs = 6.5 / this.zoom;
-      for (const hd of handles) {
-        ctx.fillStyle = '#FFFFFF';
         ctx.strokeStyle = '#3B6EF5';
+        ctx.lineWidth = 1.75 / this.zoom;
+        ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
+        ctx.strokeRect(left - 4, top - 4, w + 8, h + 8);
+        ctx.setLineDash([]);
+
+        // Stem line to rotation handle
+        ctx.beginPath();
+        ctx.moveTo(cx, top - 4);
+        ctx.lineTo(rotHandle.localX, rotHandle.localY);
+        ctx.stroke();
+
+        // Rotation handle circle
+        const rhr = 7.5 / this.zoom;
+        ctx.fillStyle = '#3B6EF5';
+        ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = 2 / this.zoom;
         ctx.beginPath();
-        ctx.arc(hd.localX, hd.localY, hs, 0, Math.PI * 2);
+        ctx.arc(rotHandle.localX, rotHandle.localY, rhr, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+
+        // 8 resize handles (corners + edge midpoints)
+        const hs = 6.5 / this.zoom;
+        for (const hd of handles) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.strokeStyle = '#3B6EF5';
+          ctx.lineWidth = 2 / this.zoom;
+          ctx.beginPath();
+          ctx.arc(hd.localX, hd.localY, hs, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // Smart alignment guide lines (dotted/dashed Figma/Canva/Samsung Notes style!)
@@ -366,39 +407,71 @@ export class PageCanvasController {
   }
 
   /**
-   * Computes smart alignment snap delta & visible dashed guide lines against page center
-   * and all other shapes/tables/text boxes/images on the page.
+   * Computes non-sticky smart alignment snap delta & visible dashed guide lines
+   * against page center and other shapes/items.
+   * Supports explicit edge filtering (for resize) and Set-based self-exclusion (for lasso).
    */
-  computeSnapGuides(movingBox, excludeShapeId = null, excludeItemIds = null) {
-    const tol = 7 / Math.max(0.5, this.zoom);
-    const targetsX = [{ pos: this.page.width / 2, from: 0, to: this.page.height, isPageCenter: true }];
-    const targetsY = [{ pos: this.page.height / 2, from: 0, to: this.page.width, isPageCenter: true }];
+  computeSnapGuides(movingBox, opts = {}) {
+    if (!store.snapAlignment) return { dx: 0, dy: 0, guides: [] };
+    const {
+      excludeShapeIds = null,
+      excludeItemIds = null,
+      edgesX = ['left', 'center', 'right'],
+      edgesY = ['top', 'center', 'bottom']
+    } = opts;
+
+    // Crisp screen-space tolerance capped cleanly so zoomed-out shapes never feel locked
+    const tol = clamp(5 / Math.max(0.35, this.zoom), 3, 7);
+
+    const targetsX = [];
+    const targetsY = [];
+    if (edgesX.length) {
+      targetsX.push({ pos: this.page.width / 2, from: 0, to: this.page.height, isPageCenter: true });
+    }
+    if (edgesY.length) {
+      targetsY.push({ pos: this.page.height / 2, from: 0, to: this.page.width, isPageCenter: true });
+    }
 
     for (const other of this.page.shapes || []) {
-      if (other.id === excludeShapeId) continue;
-      if (this.selection?.shapeIds?.has(other.id) && excludeItemIds) continue;
-      const l = Math.min(other.x1, other.x2);
-      const t = Math.min(other.y1, other.y2);
-      const r = Math.max(other.x1, other.x2);
-      const b = Math.max(other.y1, other.y2);
-      const cx = (l + r) / 2;
-      const cy = (t + b) / 2;
-      targetsX.push({ pos: l, from: t, to: b }, { pos: cx, from: t, to: b }, { pos: r, from: t, to: b });
-      targetsY.push({ pos: t, from: l, to: r }, { pos: cy, from: l, to: r }, { pos: b, from: l, to: r });
+      if (excludeShapeIds && excludeShapeIds.has(other.id)) continue;
+      const box = getRotatedShapeAABB(other);
+      const cx = (box.left + box.right) / 2;
+      const cy = (box.top + box.bottom) / 2;
+      if (edgesX.length) {
+        targetsX.push(
+          { pos: box.left, from: box.top, to: box.bottom },
+          { pos: cx, from: box.top, to: box.bottom },
+          { pos: box.right, from: box.top, to: box.bottom }
+        );
+      }
+      if (edgesY.length) {
+        targetsY.push(
+          { pos: box.top, from: box.left, to: box.right },
+          { pos: cy, from: box.left, to: box.right },
+          { pos: box.bottom, from: box.left, to: box.right }
+        );
+      }
     }
     for (const it of this.page.items || []) {
       if (excludeItemIds && excludeItemIds.has(it.id)) continue;
       const l = it.x, t = it.y, r = it.x + (it.w || 0), b = it.y + (it.h || 0);
       const cx = (l + r) / 2, cy = (t + b) / 2;
-      targetsX.push({ pos: l, from: t, to: b }, { pos: cx, from: t, to: b }, { pos: r, from: t, to: b });
-      targetsY.push({ pos: t, from: l, to: r }, { pos: cy, from: l, to: r }, { pos: b, from: l, to: r });
+      if (edgesX.length) {
+        targetsX.push({ pos: l, from: t, to: b }, { pos: cx, from: t, to: b }, { pos: r, from: t, to: b });
+      }
+      if (edgesY.length) {
+        targetsY.push({ pos: t, from: l, to: r }, { pos: cy, from: l, to: r }, { pos: b, from: l, to: r });
+      }
     }
 
     const mL = movingBox.left, mR = movingBox.right, mCx = (mL + mR) / 2;
     const mT = movingBox.top, mB = movingBox.bottom, mCy = (mT + mB) / 2;
+    const edgeValsX = { left: mL, center: mCx, right: mR };
+    const edgeValsY = { top: mT, center: mCy, bottom: mB };
 
     let bestDx = null, bestAbsX = tol, bestGuideX = null;
-    for (const mv of [mL, mCx, mR]) {
+    for (const edge of edgesX) {
+      const mv = edgeValsX[edge];
       for (const tg of targetsX) {
         const d = tg.pos - mv;
         const ad = Math.abs(d);
@@ -408,8 +481,8 @@ export class PageCanvasController {
           bestGuideX = {
             axis: 'v',
             pos: tg.pos,
-            from: Math.min(mT, tg.from) - 18,
-            to: Math.max(mB, tg.to) + 18,
+            from: Math.min(mT, tg.from) - 12,
+            to: Math.max(mB, tg.to) + 12,
             isPageCenter: !!tg.isPageCenter
           };
         }
@@ -417,7 +490,8 @@ export class PageCanvasController {
     }
 
     let bestDy = null, bestAbsY = tol, bestGuideY = null;
-    for (const mv of [mT, mCy, mB]) {
+    for (const edge of edgesY) {
+      const mv = edgeValsY[edge];
       for (const tg of targetsY) {
         const d = tg.pos - mv;
         const ad = Math.abs(d);
@@ -427,8 +501,8 @@ export class PageCanvasController {
           bestGuideY = {
             axis: 'h',
             pos: tg.pos,
-            from: Math.min(mL, tg.from) - 18,
-            to: Math.max(mR, tg.to) + 18,
+            from: Math.min(mL, tg.from) - 12,
+            to: Math.max(mR, tg.to) + 12,
             isPageCenter: !!tg.isPageCenter
           };
         }
@@ -441,6 +515,56 @@ export class PageCanvasController {
     return { dx: bestDx ?? 0, dy: bestDy ?? 0, guides };
   }
 
+  /**
+   * Smart nested-shape hit test:
+   * 1) Always checks border/stroke hits first (topmost wins) so inner borders beat outer boxes.
+   * 2) Falls back to interior hits (filled-only or all shapes depending on mode),
+   *    picking the SMALLEST-AREA shape containing the point so nested shapes are always reachable.
+   */
+  findShapeAtPoint(pt, includeHollowInterior = false) {
+    const shapes = this.page.shapes || [];
+    const borderR = 10 / Math.max(0.4, this.zoom);
+
+    // Pass 1: exact border / line stroke hit (topmost first)
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      const s = shapes[i];
+      if (hitTestShape(s, pt.x, pt.y, borderR, false)) return s;
+    }
+
+    // Pass 2: interior hit (smallest area first so inner shape beats outer container!)
+    const candidates = [];
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      const s = shapes[i];
+      const fill = resolveShapeFill(s);
+      const isFilled = fill && fill !== 'none' && fill !== 'transparent';
+      if (!includeHollowInterior && !isFilled) continue;
+      if (hitTestShape(s, pt.x, pt.y, 4 / Math.max(0.4, this.zoom), true)) {
+        const area = Math.max(1, Math.abs(s.x2 - s.x1) * Math.abs(s.y2 - s.y1));
+        candidates.push({ shape: s, area, idx: i });
+      }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => a.area - b.area || b.idx - a.idx);
+    return candidates[0].shape;
+  }
+
+  /** Starts dragging a selected shape from the floating Shape Inspector Move grip. */
+  startExternalShapeMove(e, shape) {
+    if (!shape || !this.page.shapes.includes(shape)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = this.clientToPage(e.clientX, e.clientY);
+    this.onFocus(this);
+    this.onBeforeMutate(this);
+    this.shapeAction = {
+      mode: 'drag',
+      pointerId: e.pointerId,
+      shape,
+      startPt: pt,
+      orig: { x1: shape.x1, y1: shape.y1, x2: shape.x2, y2: shape.y2 }
+    };
+  }
+
   getSelectedShape() {
     if (!this.selectedShapeId) return null;
     const sh = (this.page.shapes || []).find((s) => s.id === this.selectedShapeId);
@@ -451,6 +575,55 @@ export class PageCanvasController {
     return sh;
   }
 
+  /**
+   * Snaps a line/arrow endpoint cleanly relative to its anchor endpoint:
+   * - Shift held: exact 15° increments (0°, 15°, 30°, 45°, ..., 90°, ...)
+   * - Soft snap (when Snap Guides ON and Alt NOT held): dead-straight horizontal/vertical within 4°
+   */
+  snapLineEndpoint(anchorX, anchorY, targetX, targetY, shiftKey = false, allowSoftSnap = true) {
+    const dx = targetX - anchorX;
+    const dy = targetY - anchorY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) return { x: targetX, y: targetY, guide: null };
+
+    if (shiftKey) {
+      const step = Math.PI / 12; // 15° exact angle lock
+      const ang = Math.round(Math.atan2(dy, dx) / step) * step;
+      const sx = anchorX + Math.cos(ang) * dist;
+      const sy = anchorY + Math.sin(ang) * dist;
+      const deg = Math.round(((ang * 180) / Math.PI + 360) % 360);
+      let guide = null;
+      if (deg === 0 || deg === 180 || deg === 360) {
+        guide = { axis: 'h', pos: anchorY, from: Math.min(anchorX, sx) - 18, to: Math.max(anchorX, sx) + 18, isPageCenter: false };
+      } else if (deg === 90 || deg === 270) {
+        guide = { axis: 'v', pos: anchorX, from: Math.min(anchorY, sy) - 18, to: Math.max(anchorY, sy) + 18, isPageCenter: false };
+      }
+      return { x: sx, y: sy, guide };
+    }
+
+    if (allowSoftSnap) {
+      const deg = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI);
+      // Horizontal (near 0° or 180°)
+      if (deg <= 4 || deg >= 176) {
+        return {
+          x: targetX,
+          y: anchorY,
+          guide: { axis: 'h', pos: anchorY, from: Math.min(anchorX, targetX) - 18, to: Math.max(anchorX, targetX) + 18, isPageCenter: false }
+        };
+      }
+      // Vertical (near 90°)
+      if (Math.abs(deg - 90) <= 4) {
+        return {
+          x: anchorX,
+          y: targetY,
+          guide: { axis: 'v', pos: anchorX, from: Math.min(anchorY, targetY) - 18, to: Math.max(anchorY, targetY) + 18, isPageCenter: false }
+        };
+      }
+    }
+
+    return { x: targetX, y: targetY, guide: null };
+  }
+
   getShapeHandleGeometry(sh) {
     const left = Math.min(sh.x1, sh.x2);
     const top = Math.min(sh.y1, sh.y2);
@@ -459,6 +632,30 @@ export class PageCanvasController {
     const cx = left + w / 2;
     const cy = top + h / 2;
     const rotation = sh.rotation || 0;
+
+    // Lines, arrows & connectors use TRUE 2-endpoint handles (never a rectangle box!)
+    if (LINE_ONLY_SHAPES.has(sh.shape)) {
+      const p1 = rotatePoint(sh.x1, sh.y1, cx, cy, rotation);
+      const p2 = rotatePoint(sh.x2, sh.y2, cx, cy, rotation);
+      return {
+        isLine: true,
+        cx: (p1.x + p2.x) / 2,
+        cy: (p1.y + p2.y) / 2,
+        left: Math.min(p1.x, p2.x),
+        top: Math.min(p1.y, p2.y),
+        w: Math.abs(p2.x - p1.x),
+        h: Math.abs(p2.y - p1.y),
+        rotation: 0,
+        p1,
+        p2,
+        handles: [
+          { id: 'start', x: p1.x, y: p1.y, localX: p1.x, localY: p1.y },
+          { id: 'end', x: p2.x, y: p2.y, localX: p2.x, localY: p2.y }
+        ],
+        rotHandle: null
+      };
+    }
+
     const pad = 4;
     const rawHandles = [
       { id: 'nw', localX: left - pad, localY: top - pad },
@@ -476,7 +673,7 @@ export class PageCanvasController {
     });
     const rotLocal = { localX: cx, localY: top - pad - 28 / Math.max(0.5, this.zoom) };
     const rotWorld = rotatePoint(rotLocal.localX, rotLocal.localY, cx, cy, rotation);
-    return { cx, cy, left, top, w, h, rotation, handles, rotHandle: { ...rotLocal, x: rotWorld.x, y: rotWorld.y } };
+    return { isLine: false, cx, cy, left, top, w, h, rotation, handles, rotHandle: { ...rotLocal, x: rotWorld.x, y: rotWorld.y } };
   }
 
   selectShape(shapeId) {
@@ -486,8 +683,9 @@ export class PageCanvasController {
   }
 
   clearShapeSelection() {
-    if (!this.selectedShapeId) return;
+    if (!this.selectedShapeId && !this.snapGuides.length) return;
     this.selectedShapeId = null;
+    this.snapGuides = [];
     this.redrawOverlay();
     this.onShapeSelectionChange(null, null, this);
   }
@@ -498,15 +696,12 @@ export class PageCanvasController {
       this.onShapeSelectionChange(null, null, this);
       return;
     }
-    const left = Math.min(sh.x1, sh.x2);
-    const top = Math.min(sh.y1, sh.y2);
-    const w = Math.abs(sh.x2 - sh.x1);
-    const h = Math.abs(sh.y2 - sh.y1);
+    const geo = this.getShapeHandleGeometry(sh);
     const rect = this.sheetEl.getBoundingClientRect();
     this.onShapeSelectionChange({
-      clientCenterX: rect.left + (left + w / 2) * this.zoom,
-      clientTop: rect.top + top * this.zoom,
-      clientBottom: rect.top + (top + h) * this.zoom
+      clientCenterX: rect.left + geo.cx * this.zoom,
+      clientTop: rect.top + geo.top * this.zoom,
+      clientBottom: rect.top + (geo.top + geo.h) * this.zoom
     }, sh, this);
   }
 
@@ -669,8 +864,9 @@ export class PageCanvasController {
 
   // Selection helpers
   clearSelection() {
-    if (!this.selection) return;
+    if (!this.selection && !this.snapGuides.length) return;
     this.selection = null;
+    this.snapGuides = [];
     this.redrawOverlay();
     this.onSelectionChange(null, this);
   }
@@ -764,6 +960,159 @@ export class PageCanvasController {
     this.onChange(this);
   }
 
+  getSelectedObjects() {
+    if (!this.selection) return [];
+    const list = [];
+    for (const sh of this.page.shapes || []) {
+      if (this.selection.shapeIds.has(sh.id)) {
+        const b = getRotatedShapeAABB(sh);
+        list.push({ kind: 'shape', obj: sh, left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.right - b.left, h: b.bottom - b.top, cx: (b.left + b.right) / 2, cy: (b.top + b.bottom) / 2 });
+      }
+    }
+    for (const it of this.page.items || []) {
+      if (this.selection.itemIds.has(it.id)) {
+        const w = it.w || 0, h = it.h || 0;
+        list.push({ kind: 'item', obj: it, left: it.x, top: it.y, right: it.x + w, bottom: it.y + h, w, h, cx: it.x + w / 2, cy: it.y + h / 2 });
+      }
+    }
+    return list;
+  }
+
+  alignSelection(mode) {
+    const objs = this.getSelectedObjects();
+    if (objs.length < 2) { showToast('Select 2 or more shapes/items to align', 'info', 1600); return; }
+    this.onBeforeMutate(this);
+    const minL = Math.min(...objs.map((o) => o.left));
+    const maxR = Math.max(...objs.map((o) => o.right));
+    const minT = Math.min(...objs.map((o) => o.top));
+    const maxB = Math.max(...objs.map((o) => o.bottom));
+    const midX = (minL + maxR) / 2;
+    const midY = (minT + maxB) / 2;
+
+    for (const o of objs) {
+      let dx = 0, dy = 0;
+      if (mode === 'left') dx = minL - o.left;
+      else if (mode === 'center') dx = midX - o.cx;
+      else if (mode === 'right') dx = maxR - o.right;
+      else if (mode === 'top') dy = minT - o.top;
+      else if (mode === 'middle') dy = midY - o.cy;
+      else if (mode === 'bottom') dy = maxB - o.bottom;
+      if (o.kind === 'shape') { o.obj.x1 += dx; o.obj.x2 += dx; o.obj.y1 += dy; o.obj.y2 += dy; }
+      else { o.obj.x += dx; o.obj.y += dy; }
+    }
+    this.selection.bounds = this.computeSelectionBounds();
+    this.redrawInk();
+    this.mediaLayer.render();
+    this.redrawOverlay();
+    this.emitSelection();
+    this.onChange(this);
+  }
+
+  distributeSelection(axis = 'h') {
+    const objs = this.getSelectedObjects();
+    if (objs.length < 3) { showToast('Select 3 or more shapes/items to distribute', 'info', 1600); return; }
+    this.onBeforeMutate(this);
+    if (axis === 'h') {
+      objs.sort((a, b) => a.cx - b.cx);
+      const first = objs[0].cx;
+      const last = objs[objs.length - 1].cx;
+      const step = (last - first) / (objs.length - 1);
+      objs.forEach((o, i) => {
+        const dx = (first + step * i) - o.cx;
+        if (o.kind === 'shape') { o.obj.x1 += dx; o.obj.x2 += dx; }
+        else o.obj.x += dx;
+      });
+    } else {
+      objs.sort((a, b) => a.cy - b.cy);
+      const first = objs[0].cy;
+      const last = objs[objs.length - 1].cy;
+      const step = (last - first) / (objs.length - 1);
+      objs.forEach((o, i) => {
+        const dy = (first + step * i) - o.cy;
+        if (o.kind === 'shape') { o.obj.y1 += dy; o.obj.y2 += dy; }
+        else o.obj.y += dy;
+      });
+    }
+    this.selection.bounds = this.computeSelectionBounds();
+    this.redrawInk();
+    this.mediaLayer.render();
+    this.redrawOverlay();
+    this.emitSelection();
+    this.onChange(this);
+  }
+
+  groupSelection() {
+    if (!this.selection) return;
+    const total = this.selection.strokeIds.size + this.selection.shapeIds.size + this.selection.itemIds.size;
+    if (total < 2) { showToast('Select 2+ objects to group', 'info', 1400); return; }
+    this.onBeforeMutate(this);
+    const gid = uid('grp');
+    for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) s.groupId = gid;
+    for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) sh.groupId = gid;
+    for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) it.groupId = gid;
+    this.onChange(this);
+    showToast(`Grouped ${total} items`, 'success', 1300);
+  }
+
+  ungroupSelection() {
+    if (!this.selection) return;
+    this.onBeforeMutate(this);
+    for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) delete s.groupId;
+    for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) delete sh.groupId;
+    for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) delete it.groupId;
+    this.onChange(this);
+    showToast('Ungrouped selection', 'info', 1200);
+  }
+
+  selectionHasGroup() {
+    if (!this.selection) return false;
+    for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id) && s.groupId) return true;
+    for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id) && sh.groupId) return true;
+    for (const it of this.page.items) if (this.selection.itemIds.has(it.id) && it.groupId) return true;
+    return false;
+  }
+
+  getSelectionAudioLink() {
+    if (!this.selection) return null;
+    let best = null;
+    for (const s of this.page.strokes) {
+      if (this.selection.strokeIds.has(s.id) && s.audioId) {
+        if (!best || (s.audioOffsetMs || 0) < best.offsetMs) {
+          best = { audioId: s.audioId, offsetMs: s.audioOffsetMs || 0 };
+        }
+      }
+    }
+    return best;
+  }
+
+  findTapeAtPoint(pt, pad = 6) {
+    const tapes = this.page.tapes || [];
+    for (let i = tapes.length - 1; i >= 0; i--) {
+      const tp = tapes[i];
+      if (distToSegment(pt.x, pt.y, tp.x1, tp.y1, tp.x2, tp.y2) <= (tp.width || 28) / 2 + pad) {
+        return tp;
+      }
+    }
+    return null;
+  }
+
+  sampleColorAt(pt) {
+    try {
+      const dpr = this.renderDpr;
+      const sx = clamp(Math.round(pt.x * dpr), 0, Math.max(0, this.bgCanvas.width - 1));
+      const sy = clamp(Math.round(pt.y * dpr), 0, Math.max(0, this.bgCanvas.height - 1));
+      const tmp = document.createElement('canvas');
+      tmp.width = 1; tmp.height = 1;
+      const tctx = tmp.getContext('2d');
+      tctx.drawImage(this.bgCanvas, sx, sy, 1, 1, 0, 0, 1, 1);
+      tctx.drawImage(this.inkCanvas, sx, sy, 1, 1, 0, 0, 1, 1);
+      const d = tctx.getImageData(0, 0, 1, 1).data;
+      return '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+    } catch {
+      return null;
+    }
+  }
+
   bindEvents() {
     this._onDown = (e) => this.handlePointerDown(e);
     this._onMove = (e) => this.handlePointerMove(e);
@@ -817,6 +1166,7 @@ export class PageCanvasController {
       }
       clearTimeout(this.snapTimer);
       this.drawSession = null;
+      this.snapGuides = [];
       this.redrawLive();
       this.redrawOverlay();
     }
@@ -835,6 +1185,9 @@ export class PageCanvasController {
 
     if (this.lassoAction && e.pointerId === this.lassoAction.pointerId) {
       this.lassoAction = null;
+      this.snapGuides = [];
+      this.redrawOverlay();
+      this.onChange(this);
     }
   }
 
@@ -855,6 +1208,47 @@ export class PageCanvasController {
     this.onFocus(this);
     const pt = this.clientToPage(e.clientX, e.clientY);
     const activeTool = this.isStylusEraserButton(e) ? 'eraser' : store.tool.activeTool;
+
+    // Eyedropper tool: sample pixel directly from page (bg + PDF + ink + shapes)
+    if (activeTool === 'eyedropper') {
+      e.preventDefault();
+      const hex = this.sampleColorAt(pt);
+      if (hex) this.onColorPicked(hex);
+      return;
+    }
+
+    // Study Mode: tap ANY reveal-tape strip to toggle reveal/hide immediately without switching tools!
+    if (store.studyMode && activeTool !== 'eraser' && activeTool !== 'tape') {
+      const hitTp = this.findTapeAtPoint(pt, 6 / Math.max(0.4, this.zoom));
+      if (hitTp) {
+        e.preventDefault();
+        hitTp.revealed = !hitTp.revealed;
+        this.redrawInk();
+        this.onChange(this);
+        return;
+      }
+    }
+
+    // Study Reveal-Tape tool: tap existing tape to toggle reveal/hide; drag to draw new strip
+    if (activeTool === 'tape') {
+      e.preventDefault();
+      this.sheetEl.setPointerCapture?.(e.pointerId);
+      const tc = store.tool.tape || { color: '#6366F1', size: 28 };
+      this.drawSession = {
+        mode: 'tape',
+        pointerId: e.pointerId,
+        startPt: pt,
+        dragged: false,
+        tape: {
+          id: uid('tp'),
+          x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y,
+          width: tc.size || 28,
+          color: tc.color || '#6366F1',
+          revealed: false
+        }
+      };
+      return;
+    }
 
     if (activeTool === 'laser') {
       e.preventDefault();
@@ -897,7 +1291,15 @@ export class PageCanvasController {
       if (pt.x >= b.x - pad && pt.x <= b.x + b.w + pad && pt.y >= b.y - pad && pt.y <= b.y + b.h + pad) {
         e.preventDefault();
         this.onBeforeMutate(this);
-        this.lassoAction = { mode: 'drag', pointerId: e.pointerId, lastPt: pt };
+        this.lassoAction = {
+          mode: 'drag',
+          pointerId: e.pointerId,
+          startPt: pt,
+          origBounds: deepClone(b),
+          origStrokes: deepClone(this.page.strokes.filter((s) => this.selection.strokeIds.has(s.id))),
+          origShapes: deepClone(this.page.shapes.filter((sh) => this.selection.shapeIds.has(sh.id))),
+          origItems: deepClone(this.page.items.filter((it) => this.selection.itemIds.has(it.id)))
+        };
         return;
       }
       this.clearSelection();
@@ -922,11 +1324,13 @@ export class PageCanvasController {
 
     if (activeTool === 'shape') {
       const hitR = 16 / this.zoom;
-      // 1. Check handles of currently selected shape first (rotate, 8 resize, or drag inside)
+      const shapeMode = store.tool.shape.mode || 'draw'; // 'draw' | 'select'
+
+      // 1. Always allow adjusting the currently selected shape via its handles
       const selSh = this.getSelectedShape();
       if (selSh) {
         const geo = this.getShapeHandleGeometry(selSh);
-        if (Math.hypot(pt.x - geo.rotHandle.x, pt.y - geo.rotHandle.y) <= hitR) {
+        if (geo.rotHandle && Math.hypot(pt.x - geo.rotHandle.x, pt.y - geo.rotHandle.y) <= hitR) {
           this.onBeforeMutate(this);
           this.shapeAction = { mode: 'rotate', pointerId: e.pointerId, shape: selSh, cx: geo.cx, cy: geo.cy };
           return;
@@ -934,38 +1338,63 @@ export class PageCanvasController {
         for (const hd of geo.handles) {
           if (Math.hypot(pt.x - hd.x, pt.y - hd.y) <= hitR) {
             this.onBeforeMutate(this);
-            this.shapeAction = {
-              mode: 'resize',
-              handle: hd.id,
-              pointerId: e.pointerId,
-              shape: selSh,
-              orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2, cx: geo.cx, cy: geo.cy, rotation: geo.rotation }
-            };
+            if (geo.isLine) {
+              this.shapeAction = {
+                mode: 'lineEndpoint',
+                handle: hd.id, // 'start' | 'end'
+                pointerId: e.pointerId,
+                shape: selSh,
+                anchor: hd.id === 'start' ? { x: geo.p2.x, y: geo.p2.y } : { x: geo.p1.x, y: geo.p1.y }
+              };
+            } else {
+              this.shapeAction = {
+                mode: 'resize',
+                handle: hd.id,
+                pointerId: e.pointerId,
+                shape: selSh,
+                orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2, cx: geo.cx, cy: geo.cy, rotation: geo.rotation }
+              };
+            }
             return;
           }
         }
-        if (hitTestShape(selSh, pt.x, pt.y, 10 / this.zoom, true)) {
-          this.onBeforeMutate(this);
-          this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: selSh, startPt: pt, orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2 } };
-          return;
+        // In Draw mode, while a shape IS selected, grabbing its body moves it immediately
+        // (closed shapes: border OR interior; lines/arrows: along the stroke so empty diagonal corners stay free).
+        // After deselecting, dragging ANYWHERE draws a new shape without moving old ones!
+        if (shapeMode === 'draw') {
+          const isLine = LINE_ONLY_SHAPES.has(selSh.shape);
+          const hitSel = hitTestShape(selSh, pt.x, pt.y, 10 / Math.max(0.4, this.zoom), !isLine);
+          if (hitSel) {
+            this.onBeforeMutate(this);
+            this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: selSh, startPt: pt, orig: { x1: selSh.x1, y1: selSh.y1, x2: selSh.x2, y2: selSh.y2 } };
+            return;
+          }
         }
-        this.clearShapeSelection();
       }
 
-      // 2. Check if user tapped an existing shape to select & edit it
-      const existing = [...(this.page.shapes || [])].reverse().find((s) => hitTestShape(s, pt.x, pt.y, 10 / this.zoom, true));
-      if (existing) {
-        this.selectShape(existing.id);
-        this.onBeforeMutate(this);
-        this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: existing, startPt: pt, orig: { x1: existing.x1, y1: existing.y1, x2: existing.x2, y2: existing.y2 } };
+      // 2. Explicit Select/Arrange mode: border-first, then smallest-area interior hit
+      if (shapeMode === 'select') {
+        const hit = this.findShapeAtPoint(pt, true);
+        if (hit) {
+          this.selectShape(hit.id);
+          this.onBeforeMutate(this);
+          this.shapeAction = { mode: 'drag', pointerId: e.pointerId, shape: hit, startPt: pt, orig: { x1: hit.x1, y1: hit.y1, x2: hit.x2, y2: hit.y2 } };
+        } else {
+          this.clearShapeSelection();
+        }
         return;
       }
 
-      // 3. Otherwise start drawing a brand-new shape (always defaults zOrder: 'back' under ink!)
+      // 3. Draw mode (default):
+      //    - If another shape was selected and user pressed outside it, short tap strictly DESELECTS it.
+      //    - Dragging (>= 6px) anywhere — even inside or across existing shapes — ALWAYS draws a new shape!
       const sc = store.tool.shape;
       this.drawSession = {
         mode: 'shape',
         pointerId: e.pointerId,
+        startPt: pt,
+        dragged: false,
+        deselectOnTap: !!selSh,
         shape: {
           id: uid('sh'),
           shape: sc.kind,
@@ -981,21 +1410,26 @@ export class PageCanvasController {
           zOrder: sc.zOrder || 'back'
         }
       };
-      this.redrawLive();
       return;
     }
 
     const pressure = e.pointerType === 'pen' ? (e.pressure > 0 ? e.pressure : 0.45) : 0.52;
     const cfg = activeTool === 'pencil' ? store.tool.pencil : activeTool === 'highlighter' ? store.tool.highlighter : store.tool.pen;
     const now = e.timeStamp ? Math.round(e.timeStamp) : Date.now();
-    const stabilizer = new StrokeStabilizer(store.inkStabilization ?? 35);
-    stabilizer.filter(pt.x, pt.y, pressure, now);
+    // Optional on-canvas ruler straight-edge lock!
+    const ruler = this.getRuler();
+    const rulerLock = ruler ? ruler.getEdgeLock(e.clientX, e.clientY) : null;
+    const startPt = rulerLock ? this.clientToPage(...Object.values(ruler.projectOntoEdge(e.clientX, e.clientY, rulerLock))) : pt;
+    const recInfo = this.getRecordingInfo();
+    const stabilizer = new StrokeStabilizer(rulerLock ? 0 : (store.inkStabilization ?? 15));
+    stabilizer.filter(startPt.x, startPt.y, pressure, now);
     this.drawSession = {
       mode: 'stroke',
       pointerId: e.pointerId,
       pointerType: e.pointerType,
+      rulerLock,
       stabilizer,
-      rawLastPt: { x: pt.x, y: pt.y, p: pressure, t: now },
+      rawLastPt: { x: startPt.x, y: startPt.y, p: pressure, t: now },
       stroke: {
         id: uid('st'),
         tool: activeTool,
@@ -1004,7 +1438,8 @@ export class PageCanvasController {
         color: cfg.color,
         size: cfg.size,
         opacity: cfg.opacity,
-        points: [{ x: pt.x, y: pt.y, p: pressure, t: now }]
+        ...(recInfo ? { audioId: recInfo.audioId, audioOffsetMs: recInfo.offsetMs } : {}),
+        points: [{ x: startPt.x, y: startPt.y, p: pressure, t: now }]
       }
     };
     this.scheduleShapeSnap();
@@ -1057,38 +1492,58 @@ export class PageCanvasController {
       const act = this.shapeAction;
       const sh = act.shape;
       this.snapGuides = [];
-      if (act.mode === 'drag') {
+      if (act.mode === 'lineEndpoint') {
+        const sn = this.snapLineEndpoint(
+          act.anchor.x,
+          act.anchor.y,
+          pt.x,
+          pt.y,
+          e.shiftKey,
+          store.snapAlignment && !e.altKey
+        );
+        if (Math.hypot(sn.x - act.anchor.x, sn.y - act.anchor.y) >= 8) {
+          // Always normalize legacy rotated lines to pure world endpoints (zero inclination jump!)
+          sh.rotation = 0;
+          if (act.handle === 'start') {
+            sh.x1 = sn.x; sh.y1 = sn.y;
+            sh.x2 = act.anchor.x; sh.y2 = act.anchor.y;
+          } else {
+            sh.x1 = act.anchor.x; sh.y1 = act.anchor.y;
+            sh.x2 = sn.x; sh.y2 = sn.y;
+          }
+          if (sn.guide) this.snapGuides = [sn.guide];
+        }
+      } else if (act.mode === 'drag') {
         const dx = pt.x - act.startPt.x;
         const dy = pt.y - act.startPt.y;
         sh.x1 = act.orig.x1 + dx;
         sh.y1 = act.orig.y1 + dy;
         sh.x2 = act.orig.x2 + dx;
         sh.y2 = act.orig.y2 + dy;
-        // Snap shape edges & centers smoothly without cumulative stickiness
-        const box = {
-          left: Math.min(sh.x1, sh.x2),
-          right: Math.max(sh.x1, sh.x2),
-          top: Math.min(sh.y1, sh.y2),
-          bottom: Math.max(sh.y1, sh.y2)
-        };
-        const snap = this.computeSnapGuides(box, sh.id);
-        if (snap.dx) { sh.x1 += snap.dx; sh.x2 += snap.dx; }
-        if (snap.dy) { sh.y1 += snap.dy; sh.y2 += snap.dy; }
-        this.snapGuides = snap.guides;
+        // Origin-relative snap against visual (rotated) AABB; hold Alt to bypass freely
+        if (store.snapAlignment && !e.altKey) {
+          const box = getRotatedShapeAABB(sh);
+          const snap = this.computeSnapGuides(box, {
+            excludeShapeIds: new Set([sh.id])
+          });
+          if (snap.dx) { sh.x1 += snap.dx; sh.x2 += snap.dx; }
+          if (snap.dy) { sh.y1 += snap.dy; sh.y2 += snap.dy; }
+          this.snapGuides = snap.guides;
+        }
       } else if (act.mode === 'rotate') {
         let ang = Math.atan2(pt.y - act.cy, pt.x - act.cx) + Math.PI / 2;
         if (e.shiftKey) {
           const step = Math.PI / 12; // 15° snap
           ang = Math.round(ang / step) * step;
-        } else {
+        } else if (store.snapAlignment && !e.altKey) {
           // Subtle soft snap to 0°, 90°, 180°, 270° within 3°
           const deg = ((ang * 180) / Math.PI + 360) % 360;
           for (const target of [0, 90, 180, 270, 360]) {
             if (Math.abs(deg - target) < 3) {
               ang = (target * Math.PI) / 180;
               this.snapGuides = target % 180 === 0
-                ? [{ axis: 'h', pos: act.cy, from: Math.min(sh.x1, sh.x2) - 40, to: Math.max(sh.x1, sh.x2) + 40, isPageCenter: false }]
-                : [{ axis: 'v', pos: act.cx, from: Math.min(sh.y1, sh.y2) - 40, to: Math.max(sh.y1, sh.y2) + 40, isPageCenter: false }];
+                ? [{ axis: 'h', pos: act.cy, from: Math.min(sh.x1, sh.x2) - 24, to: Math.max(sh.x1, sh.x2) + 24, isPageCenter: false }]
+                : [{ axis: 'v', pos: act.cx, from: Math.min(sh.y1, sh.y2) - 24, to: Math.max(sh.y1, sh.y2) + 24, isPageCenter: false }];
               break;
             }
           }
@@ -1120,22 +1575,23 @@ export class PageCanvasController {
           if (h.includes('n')) top = origBottom - size; else bottom = origTop + size;
         }
 
-        // Smart alignment guides while resizing unrotated shapes
-        if (!rot) {
-          const snap = this.computeSnapGuides({ left, right, top, bottom }, sh.id);
-          if (h.includes('w') && Math.abs(snap.dx) > 0) {
-            const gX = snap.guides.find((g) => g.axis === 'v');
-            if (gX && Math.abs(left - gX.pos) < 8) left = gX.pos;
-          } else if (h.includes('e') && Math.abs(snap.dx) > 0) {
-            const gX = snap.guides.find((g) => g.axis === 'v');
-            if (gX && Math.abs(right - gX.pos) < 8) right = gX.pos;
+        // Smart alignment guides while resizing unrotated shapes:
+        // ONLY snap the specific active dragged edge(s) — never opposite edges or center!
+        if (!rot && store.snapAlignment && !e.altKey) {
+          const edgesX = h.includes('w') ? ['left'] : h.includes('e') ? ['right'] : [];
+          const edgesY = h.includes('n') ? ['top'] : h.includes('s') ? ['bottom'] : [];
+          const snap = this.computeSnapGuides({ left, right, top, bottom }, {
+            excludeShapeIds: new Set([sh.id]),
+            edgesX,
+            edgesY
+          });
+          if (edgesX.length === 1 && snap.dx) {
+            if (edgesX[0] === 'left') left = Math.min(origRight - 16, left + snap.dx);
+            else right = Math.max(origLeft + 16, right + snap.dx);
           }
-          if (h.includes('n') && Math.abs(snap.dy) > 0) {
-            const gY = snap.guides.find((g) => g.axis === 'h');
-            if (gY && Math.abs(top - gY.pos) < 8) top = gY.pos;
-          } else if (h.includes('s') && Math.abs(snap.dy) > 0) {
-            const gY = snap.guides.find((g) => g.axis === 'h');
-            if (gY && Math.abs(bottom - gY.pos) < 8) bottom = gY.pos;
+          if (edgesY.length === 1 && snap.dy) {
+            if (edgesY[0] === 'top') top = Math.min(origBottom - 16, top + snap.dy);
+            else bottom = Math.max(origTop + 16, bottom + snap.dy);
           }
           this.snapGuides = snap.guides;
         }
@@ -1181,21 +1637,35 @@ export class PageCanvasController {
       const pt = this.clientToPage(e.clientX, e.clientY);
       this.snapGuides = [];
       if (this.lassoAction.mode === 'drag') {
-        const dx = pt.x - this.lassoAction.lastPt.x;
-        const dy = pt.y - this.lassoAction.lastPt.y;
-        this.lassoAction.lastPt = pt;
-        for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) s.points.forEach((p) => { p.x += dx; p.y += dy; });
-        for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) { sh.x1 += dx; sh.y1 += dy; sh.x2 += dx; sh.y2 += dy; }
-        for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) { it.x += dx; it.y += dy; }
-        const nb = this.computeSelectionBounds();
-        if (nb) {
-          const snap = this.computeSnapGuides({ left: nb.x, right: nb.x + nb.w, top: nb.y, bottom: nb.y + nb.h }, null, this.selection.itemIds);
-          if (snap.dx || snap.dy) {
-            for (const s of this.page.strokes) if (this.selection.strokeIds.has(s.id)) s.points.forEach((p) => { p.x += snap.dx; p.y += snap.dy; });
-            for (const sh of this.page.shapes) if (this.selection.shapeIds.has(sh.id)) { sh.x1 += snap.dx; sh.y1 += snap.dy; sh.x2 += snap.dx; sh.y2 += snap.dy; }
-            for (const it of this.page.items) if (this.selection.itemIds.has(it.id)) { it.x += snap.dx; it.y += snap.dy; }
-          }
+        // Pure origin-relative drag (fixes cumulative snap locking bug completely!)
+        const act = this.lassoAction;
+        let dx = pt.x - act.startPt.x;
+        let dy = pt.y - act.startPt.y;
+        const ob = act.origBounds;
+        if (ob && store.snapAlignment && !e.altKey) {
+          const snap = this.computeSnapGuides(
+            { left: ob.x + dx, right: ob.x + ob.w + dx, top: ob.y + dy, bottom: ob.y + ob.h + dy },
+            { excludeShapeIds: this.selection.shapeIds, excludeItemIds: this.selection.itemIds }
+          );
+          dx += snap.dx;
+          dy += snap.dy;
           this.snapGuides = snap.guides;
+        }
+        for (const orig of act.origStrokes) {
+          const t = this.page.strokes.find((s) => s.id === orig.id);
+          if (!t) continue;
+          t.points = orig.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+        }
+        for (const orig of act.origShapes) {
+          const t = this.page.shapes.find((sh) => sh.id === orig.id);
+          if (!t) continue;
+          t.x1 = orig.x1 + dx; t.y1 = orig.y1 + dy;
+          t.x2 = orig.x2 + dx; t.y2 = orig.y2 + dy;
+        }
+        for (const orig of act.origItems) {
+          const t = this.page.items.find((it) => it.id === orig.id);
+          if (!t) continue;
+          t.x = orig.x + dx; t.y = orig.y + dy;
         }
       } else if (this.lassoAction.mode === 'resize') {
         const ob = this.lassoAction.origBounds;
@@ -1236,9 +1706,16 @@ export class PageCanvasController {
       const pts = this.drawSession.stroke.points;
       const stab = this.drawSession.stabilizer;
       const nowBase = Date.now();
+      const ruler = this.drawSession.rulerLock ? this.getRuler() : null;
       for (let idx = 0; idx < coalesced.length; idx++) {
         const ce = coalesced[idx];
-        const rawPt = this.clientToPage(ce.clientX, ce.clientY);
+        let rawPt;
+        if (ruler && this.drawSession.rulerLock) {
+          const pr = ruler.projectOntoEdge(ce.clientX, ce.clientY, this.drawSession.rulerLock);
+          rawPt = this.clientToPage(pr.clientX, pr.clientY);
+        } else {
+          rawPt = this.clientToPage(ce.clientX, ce.clientY);
+        }
         const p = ce.pointerType === 'pen' ? (ce.pressure > 0 ? ce.pressure : 0.45) : 0.52;
         const ts = ce.timeStamp ? Math.round(ce.timeStamp) : (nowBase + idx);
         this.drawSession.rawLastPt = { x: rawPt.x, y: rawPt.y, p, t: ts };
@@ -1254,15 +1731,45 @@ export class PageCanvasController {
       this.scheduleLiveRedraw();
     } else if (this.drawSession.mode === 'shape') {
       const pt = this.clientToPage(e.clientX, e.clientY);
-      this.drawSession.shape.x2 = pt.x;
-      this.drawSession.shape.y2 = pt.y;
-      if (e.shiftKey) {
-        const dx = pt.x - this.drawSession.shape.x1;
-        const dy = pt.y - this.drawSession.shape.y1;
-        const s = Math.max(Math.abs(dx), Math.abs(dy));
-        this.drawSession.shape.x2 = this.drawSession.shape.x1 + Math.sign(dx || 1) * s;
-        this.drawSession.shape.y2 = this.drawSession.shape.y1 + Math.sign(dy || 1) * s;
+      const sh = this.drawSession.shape;
+      const dist = Math.hypot(pt.x - sh.x1, pt.y - sh.y1);
+      if (!this.drawSession.dragged && dist >= 6 / Math.max(0.5, this.zoom)) {
+        this.drawSession.dragged = true;
+        // As soon as user drags a new shape (even inside a selected outer shape!), clear old selection
+        if (this.selectedShapeId) this.clearShapeSelection();
       }
+      if (!this.drawSession.dragged) return;
+
+      if (LINE_ONLY_SHAPES.has(sh.shape)) {
+        // Lines snap dead-straight to 0°/90° within 4° (Alt bypasses), or exact 15° steps with Shift
+        const sn = this.snapLineEndpoint(sh.x1, sh.y1, pt.x, pt.y, e.shiftKey, store.snapAlignment && !e.altKey);
+        sh.x2 = sn.x;
+        sh.y2 = sn.y;
+        const prevHadGuides = this.snapGuides.length > 0;
+        this.snapGuides = sn.guide ? [sn.guide] : [];
+        if (prevHadGuides || this.snapGuides.length > 0) this.redrawOverlay();
+      } else {
+        sh.x2 = pt.x;
+        sh.y2 = pt.y;
+        if (e.shiftKey) {
+          const dx = pt.x - sh.x1;
+          const dy = pt.y - sh.y1;
+          const s = Math.max(Math.abs(dx), Math.abs(dy));
+          sh.x2 = sh.x1 + Math.sign(dx || 1) * s;
+          sh.y2 = sh.y1 + Math.sign(dy || 1) * s;
+        }
+      }
+      this.redrawLive();
+    } else if (this.drawSession.mode === 'tape') {
+      const pt = this.clientToPage(e.clientX, e.clientY);
+      const tp = this.drawSession.tape;
+      if (!this.drawSession.dragged && Math.hypot(pt.x - tp.x1, pt.y - tp.y1) >= 8) {
+        this.drawSession.dragged = true;
+      }
+      if (!this.drawSession.dragged) return;
+      const sn = this.snapLineEndpoint(tp.x1, tp.y1, pt.x, pt.y, e.shiftKey, true);
+      tp.x2 = sn.x;
+      tp.y2 = sn.y;
       this.redrawLive();
     } else if (this.drawSession.mode === 'lasso') {
       this.drawSession.poly.push(this.clientToPage(e.clientX, e.clientY));
@@ -1335,7 +1842,8 @@ export class PageCanvasController {
       this.onChange(this);
     } else if (session.mode === 'shape') {
       const sh = session.shape;
-      if (Math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1) > 8) {
+      this.snapGuides = [];
+      if (session.dragged && Math.hypot(sh.x2 - sh.x1, sh.y2 - sh.y1) > 8) {
         this.onBeforeMutate(this);
         this.page.shapes.push(sh);
         this.selectedShapeId = sh.id;
@@ -1343,6 +1851,43 @@ export class PageCanvasController {
         this.redrawOverlay();
         this.emitShapeSelection();
         this.onChange(this);
+      } else if (session.deselectOnTap) {
+        // User tapped outside the currently selected shape: strictly deselect without grabbing another shape!
+        this.clearShapeSelection();
+      } else {
+        // Short tap (< 6px drag) while deselected: select topmost border hit (without moving);
+        // double-tapping a closed shape opens its centered text label editor!
+        const hit = this.findShapeAtPoint(session.startPt || { x: sh.x1, y: sh.y1 }, false);
+        if (hit) {
+          const now = Date.now();
+          if (this._lastShapeTap.id === hit.id && now - this._lastShapeTap.time < 420 && !LINE_ONLY_SHAPES.has(hit.shape)) {
+            this._lastShapeTap = { id: null, time: 0 };
+            this.selectShape(hit.id);
+            this.onEditShapeLabel(hit, this);
+          } else {
+            this._lastShapeTap = { id: hit.id, time: now };
+            this.selectShape(hit.id);
+          }
+        } else {
+          this._lastShapeTap = { id: null, time: 0 };
+          this.clearShapeSelection();
+        }
+      }
+      this.redrawLive();
+    } else if (session.mode === 'tape') {
+      if (session.dragged && Math.hypot(session.tape.x2 - session.tape.x1, session.tape.y2 - session.tape.y1) >= 16) {
+        this.onBeforeMutate(this);
+        this.page.tapes = this.page.tapes || [];
+        this.page.tapes.push(session.tape);
+        this.redrawInk();
+        this.onChange(this);
+      } else {
+        const hitTp = this.findTapeAtPoint(session.startPt, 6 / Math.max(0.4, this.zoom));
+        if (hitTp) {
+          hitTp.revealed = !hitTp.revealed;
+          this.redrawInk();
+          this.onChange(this);
+        }
       }
       this.redrawLive();
     } else if (session.mode === 'lasso') {
@@ -1351,6 +1896,16 @@ export class PageCanvasController {
         const strokeIds = new Set(this.page.strokes.filter((s) => strokeInPolygon(s, poly)).map((s) => s.id));
         const shapeIds = new Set(this.page.shapes.filter((sh) => shapeInPolygon(sh, poly)).map((sh) => sh.id));
         const itemIds = new Set(this.page.items.filter((it) => itemInPolygon(it, poly)).map((it) => it.id));
+        // Auto-expand selection to include all members sharing a groupId!
+        const gids = new Set();
+        for (const s of this.page.strokes) if (strokeIds.has(s.id) && s.groupId) gids.add(s.groupId);
+        for (const sh of this.page.shapes) if (shapeIds.has(sh.id) && sh.groupId) gids.add(sh.groupId);
+        for (const it of this.page.items) if (itemIds.has(it.id) && it.groupId) gids.add(it.groupId);
+        if (gids.size) {
+          for (const s of this.page.strokes) if (s.groupId && gids.has(s.groupId)) strokeIds.add(s.id);
+          for (const sh of this.page.shapes) if (sh.groupId && gids.has(sh.groupId)) shapeIds.add(sh.id);
+          for (const it of this.page.items) if (it.groupId && gids.has(it.groupId)) itemIds.add(it.id);
+        }
         if (strokeIds.size || shapeIds.size || itemIds.size) {
           this.selection = { strokeIds, shapeIds, itemIds, bounds: null };
           this.selection.bounds = this.computeSelectionBounds();
@@ -1419,6 +1974,13 @@ export class PageCanvasController {
       }
       this.page.strokes = next;
       this.page.shapes = remainingShapes;
+    }
+
+    // Allow erasing study reveal-tape strips in either eraser mode
+    if (this.page.tapes?.length) {
+      const beforeTp = this.page.tapes.length;
+      this.page.tapes = this.page.tapes.filter((tp) => distToSegment(pt.x, pt.y, tp.x1, tp.y1, tp.x2, tp.y2) > (tp.width || 28) * 0.5 + r);
+      if (this.page.tapes.length !== beforeTp) changed = true;
     }
 
     if (changed) {
