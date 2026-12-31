@@ -1,39 +1,212 @@
 # SidNotes
 
-Offline-first tablet & PC note-taking and PDF annotation studio inspired by Samsung Notes and Star Notes. Works as an **installable Web PWA**, **Android Tablet APK**, and **Windows PC EXE**, with **live simultaneous PC ↔ Tablet sync**.
+SidNotes is an offline-first note-taking and PDF annotation app for tablets and PCs. It combines stylus-friendly writing tools, page templates, rich media, handwriting recognition, audio memos, and cross-device synchronization in a single installable experience.
 
-## Downloads (APK & EXE)
-- **GitHub Actions Artifacts / Releases:** Pushing to `main` automatically builds:
-  - **Android Tablet APK:** `SidNotes-android.apk` (`.github/workflows/build-apk.yml`)
-  - **Windows PC EXE:** `SidNotes-1.0.0-nsis.exe` (installer) & `SidNotes-1.0.0-portable.exe` (`.github/workflows/build-exe.yml`)
-- Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) automatically publishes both the `.apk` and `.exe` files to **GitHub Releases**.
+**Web app:** https://vivekkr2210.github.io/SidNotes/
 
-## Quick Start (Web + Live Sync Server)
+## Platforms
+
+- **Web/PWA:** Works in a modern desktop or mobile browser and can be installed for a standalone experience.
+- **Android:** Packaged as a native Android WebView app for tablets and phones.
+- **Windows:** Distributed as an Electron NSIS installer or portable executable.
+
+## Features
+
+### Writing and editing
+
+- Pressure-sensitive pen, pencil, fountain pen, brush, calligraphy pen, and highlighter
+- Stroke and area erasers
+- Stylus-only mode, palm rejection, pinch-to-zoom, and two-finger undo
+- 2-finger tap undo and configurable stylus side-button behavior
+- Freehand lasso for moving, resizing, recoloring, duplicating, and deleting selections
+- Nine geometric shapes with hold-to-snap shape adjustment
+- Editable text boxes
+
+### Pages and organization
+
+- Standard multi-page notebooks and a freeform infinite canvas
+- Blank, ruled, grid, dot, Cornell, checklist, music, and custom page templates
+- Configurable margins, line spacing, grid size, paper color, and template colors
+- Custom notebook covers, titles, subtitles, folders, tags, and pinned notes
+- Grid and list library views
+- Live note and text search
+- Trash with restore support
+- Light and dark themes
+
+### Media and annotations
+
+- Image upload, paste, drag-and-drop, and sticker support
+- Audio memo recording and playback
+- PDF import and in-app annotation
+- Handwriting-to-text conversion with Tesseract.js
+- Page export as PNG
+- Notebook export as a multi-page PDF
+- Full SidNotes JSON backup and restore
+
+### Synchronization and storage
+
+- Offline storage through IndexedDB
+- Optional live PC/tablet synchronization through the built-in Python server
+- Optional Firebase Realtime Database synchronization
+- Last-write-wins record merging and tombstone-based deletion sync
+- Binary synchronization for images, PDFs, and audio files
+
+## Quick Start
+
+### Run the web app locally
+
+Python 3 is sufficient for a local server:
+
+```bash
+python3 server.py
+```
+
+Open `http://localhost:8080`. To use another port:
+
+```bash
+python3 server.py 3000
+```
+
+### Run over Wi-Fi
+
+Start the server on the PC that should host the data:
 
 ```bash
 python3 server.py 8080
 ```
-*(Optional Wi-Fi protection: `python3 server.py 8080 --pin 1234`)*
 
-Open **http://localhost:8080** on your PC, and on your tablet open the printed Wi-Fi URL (e.g. `http://192.168.1.42:8080`).
+The server prints the available local network URLs. Open the printed address on your tablet or another PC, then configure the same sync server in **Sync & Apps** on each device.
 
-## Simultaneous PC ↔ Tablet Sync
-Open **Sync & Apps** in the top bar on both your PC and tablet:
-1. **PC / Wi-Fi Sync Server (built into `server.py`)** — zero cloud accounts, instant two-way merge with delete tombstones and binary image/PDF/audio sync. Use your PC's Wi-Fi IP (or Tailscale IP for sync anywhere).
-2. **Cloud Sync (Firebase Realtime Database)** — paste a free Firebase Realtime DB URL and pick a shared room name to sync over the internet even when your PC is turned off.
+To require a pairing PIN:
 
-## Features
-- **Smooth Stylus Ink & Palm Rejection** — pressure-sensitive ink (Fountain, Ballpoint, Brush, Calligraphy), graphite Pencil, chisel Highlighter (`multiply` blend), S Pen side-button/eraser-tail shortcut, 2-finger tap undo, pinch-to-zoom, and toggleable **Stylus Only** palm rejection.
-- **Standard Pages & Infinite Canvas Mode** — multi-page notebooks AND seamless freeform **Infinite Canvas** notes with fit-to-content zooming.
-- **Customizable Page Templates** — Blank, College/Wide/Narrow Ruled, Square Grid, Dot Grid, Cornell Notes, To-Do Checklist, and Music Staff — customize **line/grid spacing, line opacity, dot size, margin rule toggle, custom line color**, and 6 paper colors.
-- **Custom Notebook Covers** — 12 curated gradient/linen cover styles, 4 patterns (Spine, Band Stripe, Dots, Corner Ribbon), emoji badges, custom title & subtitle shown on your library shelf.
-- **Handwriting-to-Text (OCR)** — convert lasso-selected strokes or full-page handwriting into editable text boxes (via Tesseract.js, cached offline after first online use). Copy text, insert as a text box, or replace the ink directly.
-- **Drawing Tools & Rich Media** — Stroke & Area erasers, freehand Lasso (move, resize, recolor, duplicate, delete, To Text), 9 geometric Shapes with hold-to-snap, editable text boxes, images (upload, paste, drag-and-drop), inline SVG stickers, and offline **Audio Memos**.
-- **PDF Import & Export** — import PDFs to annotate offline, insert blank/template pages anywhere, and export any page as **PNG**, any notebook as a **multi-page PDF**, or full **JSON backups**.
-- **Organization** — color-coded folders, tags, pinned notes, live search (including note text boxes), Trash with restore, Grid/List view, and Light/Dark themes.
+```bash
+python3 server.py 8080 --pin 1234
+```
+
+Enter the same PIN in each device's sync configuration.
+
+**Example:** `http://192.168.1.42:8080`
+
+## Synchronization
+
+### Built-in sync server
+
+The built-in server supports live synchronization across devices on the same network, or across a private network such as Tailscale.
+
+- Run `server.py` on the PC or host device.
+- Paste the server URL into **Sync & Apps** on every device.
+- Add the PIN if one is configured.
+- The server stores synchronized metadata and assets in the ignored `sync_data/` directory.
+
+This mode does not require a cloud account.
+
+### Firebase sync
+
+Cloud synchronization is also available through a Firebase Realtime Database:
+
+1. Create a Firebase Realtime Database project.
+2. Enter the database URL in **Sync & Apps**.
+3. Choose a shared room name.
+4. Use the same database and room name on every device.
+
+Configure database security rules appropriate to how you intend to share the room.
+
+## Downloads
+
+Prebuilt releases can be downloaded from the repository's **Releases** page.
+
+- Android: `SidNotes-android.apk`
+- Windows: NSIS installer and portable executable
+
+Pushes to `main` generate APK and Windows build artifacts. Pushing a tag such as `v1.2.0` publishes the matching binaries to GitHub Releases.
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+## Development
+
+The web app is a static JavaScript application with no package installation required.
+
+```bash
+git clone https://github.com/Vivekkr2210/SidNotes.git
+cd SidNotes
+python3 server.py 8080
+```
+
+### Project structure
+
+```text
+assets/       App icons and visual assets
+css/          Application styles
+js/           Web app modules
+android/      Android WebView project
+desktop/      Electron project
+server.py     Static server and optional LAN sync server
+.github/      APK, Windows, and GitHub Pages workflows
+```
+
+## Building from Source
+
+### Windows desktop app
+
+Requires Node.js 22 or later:
+
+```bash
+# Bundle the web app into desktop/www
+mkdir -p desktop/www
+cp index.html manifest.webmanifest sw.js desktop/www/
+cp -r assets css js desktop/www/
+
+cd desktop
+npm install
+npm run build:win
+```
+
+Installer and portable output are written to `desktop/dist/`.
+
+### Android app
+
+Requires JDK 17 and Android SDK 34:
+
+```bash
+rm -rf android/app/src/main/assets/www
+mkdir -p android/app/src/main/assets/www
+cp index.html manifest.webmanifest sw.js android/app/src/main/assets/www/
+cp -r assets css js android/app/src/main/assets/www/
+
+cd android
+gradle assembleRelease
+```
+
+The APK is generated under `android/app/build/outputs/apk/release/`.
+
+GitHub Actions also builds Android and Windows packages automatically; Android release signing can be configured with repository secrets.
+
+## Data and Privacy
+
+SidNotes stores notes and media locally in the browser or packaged app. No account is required for local use.
+
+- Local web data is stored in IndexedDB.
+- The LAN sync server is opt-in and stores synchronized data in `sync_data/`.
+- Firebase synchronization only sends data if you configure and enable it.
+- Tesseract.js downloads and caches its OCR engine after the first online use.
+
+Use JSON export to create a backup before clearing browser data, reinstalling, or changing devices.
 
 ## Keyboard Shortcuts
-- `Ctrl/Cmd + Z` / `Ctrl/Cmd + Y`: Undo / Redo
-- `P` / `H` / `E` / `L` / `T`: Pen / Highlighter / Eraser / Lasso / Text
-- `+` / `-` / `0`: Zoom in / out / Fit to page or content
-- `Delete`: Remove selected lasso group or media item
+
+| Key | Action |
+| --- | --- |
+| `Ctrl/Cmd + Z` | Undo |
+| `Ctrl/Cmd + Y` | Redo |
+| `P` | Pen |
+| `H` | Highlighter |
+| `E` | Eraser |
+| `L` | Lasso |
+| `T` | Text |
+| `+` | Zoom in |
+| `-` | Zoom out |
+| `0` | Fit page or canvas |
+| `Delete` | Delete the active selection or media item |
